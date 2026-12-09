@@ -261,6 +261,22 @@ export class TownTrafficSim implements TownInteractionTarget {
             speedScale: 0.55,
             life: 0.5,
           });
+          let behindCar: CarSim | undefined;
+          let bestBehind = 18.0;
+          for (const other of this.cars) {
+            if (other.id === car.id || other.laneIdx !== car.laneIdx || other.state !== 'drive') continue;
+            let ds = car.s - other.s;
+            if (ds < 0) ds += span;
+            if (ds > 0 && ds < bestBehind) {
+              bestBehind = ds;
+              behindCar = other;
+            }
+          }
+          if (behindCar && this.clockSec - this.lastHornAt > 2.5) {
+            this.lastHornAt = this.clockSec;
+            const bpos = this.getCarWorldPos(behindCar);
+            emit({ type: 'car_horn', x: bpos.x, y: bpos.y + 0.8, z: bpos.z });
+          }
         }
         continue;
       }
@@ -296,7 +312,6 @@ export class TownTrafficSim implements TownInteractionTarget {
       // 'drive' state: IDM car-following, bumper-accurate signals, cross-traffic clearance, and pedestrian yielding
       let gapToAhead = 999;
       let leadV = car.v0;
-      let aheadStopped = false;
       for (const other of this.cars) {
         if (other.id === car.id || other.laneIdx !== car.laneIdx) continue;
         let ds = other.s - car.s;
@@ -305,18 +320,11 @@ export class TownTrafficSim implements TownInteractionTarget {
         if (gap < gapToAhead) {
           gapToAhead = gap;
           leadV = other.v;
-          aheadStopped = other.v < 0.5;
         }
       }
 
       let a = gapToAhead < 900 ? this.idm(car.v, car.v0, gapToAhead, leadV) : this.idm(car.v, car.v0, 1e6, 0);
       let holdStop = false;
-
-      if (aheadStopped && gapToAhead < 4.5 && this.clockSec - this.lastHornAt > 4.5) {
-        this.lastHornAt = this.clockSec;
-        const pos = this.getCarWorldPos(car);
-        emit({ type: 'car_horn', x: pos.x, y: pos.y + 0.8, z: pos.z });
-      }
 
       // Check traffic light ahead (measured from front bumper = car.s + HALF_LEN)
       const sig = this.getSignal(lane.isEW);
@@ -379,7 +387,7 @@ export class TownTrafficSim implements TownInteractionTarget {
               a = Math.min(a, -2.5 * this.comfortBrake);
             }
           }
-          if (pedGap < 3.5 && car.v > 0.6 && this.clockSec - this.lastHornAt > 4.5) {
+          if (pedGap < 1.5 && car.v > 2.0 && this.clockSec - this.lastHornAt > 12.0) {
             this.lastHornAt = this.clockSec;
             emit({ type: 'car_horn', x: pos.x, y: pos.y + 0.8, z: pos.z });
           }
@@ -445,7 +453,7 @@ export class TownTrafficSim implements TownInteractionTarget {
             car.state = 'swerve';
             car.stateT = 0;
             emit({ type: 'car_skid', x: pos.x, y: pos.y + 0.5, z: pos.z });
-          } else if (this.clockSec - this.lastHornAt > 1.5) {
+          } else if (this.clockSec - this.lastHornAt > 2.5) {
             this.lastHornAt = this.clockSec;
             emit({ type: 'car_horn', x: pos.x, y: pos.y + 0.8, z: pos.z });
           }

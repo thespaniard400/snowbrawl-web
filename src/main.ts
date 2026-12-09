@@ -481,7 +481,7 @@ async function main(): Promise<void> {
           sfx.playAt('CarHit', ev.x, ev.y, ev.z, camera, 0.75, 1.0, 0.08);
           break;
         case 'car_horn':
-          sfx.playAt('CarHorn', ev.x, ev.y, ev.z, camera, 0.65, 1.0, 0.05);
+          sfx.playAt('CarHorn', ev.x, ev.y, ev.z, camera, 0.4, 1.0, 0.05);
           break;
         case 'car_skid':
           sfx.playAt('CarSkid', ev.x, ev.y, ev.z, camera, 0.6, 1.0, 0.06);
