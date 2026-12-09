@@ -14,6 +14,7 @@ export interface GameHudCallbacks {
   onRevive: () => void;
   onResetCam: () => void;
   onToggleMute: () => void;
+  onOpenSettings: () => void;
 }
 
 const TOD_NAMES = ['DAY', 'EVENING', 'NIGHT'] as const;
@@ -80,6 +81,7 @@ export class GameHud {
         <button class="hud-btn" id="btn-revive">Revive</button>
         <button class="hud-btn" id="btn-reset">Reset (R)</button>
         <button class="hud-btn" id="btn-mute">Sound (M)</button>
+        <button class="hud-btn" id="btn-settings">Settings (Esc)</button>
       </div>
       <div class="hud-pad-badge" id="hud-pad-badge">Input: Keyboard + Mouse</div>
     `;
@@ -134,12 +136,7 @@ export class GameHud {
       this.menuBarEl.addEventListener(ev, (e) => e.stopPropagation());
     }
     this.menuBarEl.innerHTML = `
-      <div class="mb-prompt" id="mb-prompt">Walk onto <b>STORY</b>, <b>VERSUS</b>, or <b>PRACTICE</b> and press <b>SPACE</b> — or click a mode:</div>
-      <div class="hud-row">
-        <button class="hud-btn active" id="btn-pick-story">Story (3v3 Co-op vs Bots)</button>
-        <button class="hud-btn" id="btn-pick-versus">Versus (3v3 Red vs Blue)</button>
-        <button class="hud-btn" id="btn-pick-practice">Free Practice</button>
-      </div>
+      <div class="mb-prompt" id="mb-prompt">Walk onto <b>STORY</b>, <b>VERSUS</b>, <b>HOW TO PLAY</b>, or <b>SETTINGS</b> and press <b>THROW (Left Click / RT)</b> to select</div>
     `;
     hudRoot.appendChild(this.menuBarEl);
 
@@ -183,14 +180,11 @@ export class GameHud {
     this.topPanel.querySelector('#btn-revive')?.addEventListener('click', cb.onRevive);
     this.topPanel.querySelector('#btn-reset')?.addEventListener('click', cb.onResetSnow);
     this.btnMute.addEventListener('click', cb.onToggleMute);
+    this.topPanel.querySelector('#btn-settings')?.addEventListener('click', cb.onOpenSettings);
 
     this.btnNextRound.addEventListener('click', cb.onNextRound);
     this.btnPlayAgain.addEventListener('click', cb.onResetSnow);
     this.btnBannerMenu.addEventListener('click', cb.onReturnToMenu);
-
-    this.menuBarEl.querySelector('#btn-pick-story')?.addEventListener('click', () => cb.onSelectMenuWord('Story'));
-    this.menuBarEl.querySelector('#btn-pick-versus')?.addEventListener('click', () => cb.onSelectMenuWord('Versus'));
-    this.menuBarEl.querySelector('#btn-pick-practice')?.addEventListener('click', () => cb.onSelectMenuWord('Start'));
 
     this.setToolMode('play');
     this.setCoop(false);
@@ -253,11 +247,16 @@ export class GameHud {
     if (world.mode === 'menu') {
       const hov = world.menu.hoveredId;
       if (hov) {
-        const label = hov === 'Start' ? 'START (Practice)' : hov.toUpperCase();
-        this.menuPromptEl.innerHTML = `Standing on <b>${label}</b> — press <b>SPACE</b> (or click) to start!`;
+        const label =
+          hov === 'HowToPlay'
+            ? 'HOW TO PLAY'
+            : hov === 'Settings'
+              ? 'SETTINGS'
+              : hov.toUpperCase();
+        this.menuPromptEl.innerHTML = `Standing on <b>${label}</b> — press <b>THROW (Left Click / RT)</b> to select!`;
       } else {
         this.menuPromptEl.innerHTML =
-          `Walk onto <b>STORY</b>, <b>VERSUS</b>, or <b>START (Practice)</b> and press <b>SPACE</b> — or click a mode:`;
+          `Walk onto <b>STORY</b>, <b>VERSUS</b>, <b>HOW TO PLAY</b>, or <b>SETTINGS</b> and press <b>THROW (Left Click / RT)</b> to select`;
       }
     }
 

@@ -4,6 +4,12 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Snowbrawl</title>
+    <meta name="description" content="Three.js snowball fight set in a living snowy Georgetown square with real-time deformable snow, forts, boulders, bots, and couch co-op." />
+    <meta property="og:title" content="Snowbrawl — Interactive 3D Snowball Fight" />
+    <meta property="og:description" content="Sculpt snow forts, roll giant snowballs, dodge Georgetown traffic, and play 3v3 or local couch co-op in Three.js." />
+    <meta property="og:image" content="./thumb.jpg" />
+    <meta property="og:type" content="website" />
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230d1320'/%3E%3Cpath d='M32 10v44M13 21l38 22M51 21L13 43M25 14l7 7 7-7M25 50l7-7 7 7' stroke='%2393c5fd' stroke-width='4' stroke-linecap='round' fill='none'/%3E%3C/svg%3E" />
     <style>
       * {
         box-sizing: border-box;
@@ -448,6 +454,142 @@
       .mb-prompt b {
         color: #e8a25c;
       }
+      #settings-modal,
+      #how-to-play-modal {
+        position: fixed;
+        inset: 0;
+        z-index: 40;
+        display: none;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+        pointer-events: auto;
+        background: rgba(8, 12, 22, 0.62);
+        backdrop-filter: blur(6px);
+      }
+      .htp-list {
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+      }
+      .htp-item {
+        background: rgba(255, 255, 255, 0.04);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 9px;
+        padding: 8px 11px;
+        color: #cbd5e1;
+        font-size: 12px;
+        line-height: 1.45;
+      }
+      .htp-item b {
+        color: #e8a25c;
+      }
+      .settings-card {
+        width: min(560px, 100%);
+        background: rgba(13, 19, 32, 0.94);
+        border: 1px solid rgba(255, 255, 255, 0.18);
+        border-radius: 16px;
+        padding: 18px 20px;
+        box-shadow: 0 22px 54px rgba(0, 0, 0, 0.62);
+        font-size: 12px;
+      }
+      .settings-head {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 12px;
+      }
+      .settings-title {
+        font-size: 18px;
+        font-weight: 800;
+        color: #f8fafc;
+      }
+      .settings-sub {
+        font-size: 11px;
+        color: #94a3b8;
+        margin-top: 2px;
+      }
+      .settings-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-bottom: 12px;
+      }
+      .settings-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 12px;
+        margin-bottom: 12px;
+      }
+      .settings-section {
+        background: rgba(255, 255, 255, 0.04);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 10px;
+        padding: 10px 12px;
+      }
+      .settings-sec-title {
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: #e8a25c;
+        margin-bottom: 6px;
+      }
+      .settings-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        color: #cbd5e1;
+        margin-bottom: 4px;
+      }
+      .settings-val {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        color: #93c5fd;
+        font-size: 11px;
+      }
+      .settings-controls {
+        padding-top: 10px;
+        border-top: 1px solid rgba(255, 255, 255, 0.1);
+        color: #cbd5e1;
+        font-size: 11px;
+        line-height: 1.55;
+      }
+      .settings-controls b {
+        color: #f8fafc;
+      }
+      #context-lost-overlay {
+        position: fixed;
+        inset: 0;
+        z-index: 60;
+        display: none;
+        align-items: center;
+        justify-content: center;
+        background: rgba(13, 19, 32, 0.88);
+        color: #f8fafc;
+        font-size: 15px;
+        font-weight: 600;
+        text-align: center;
+        padding: 24px;
+      }
+      @media (max-width: 768px) {
+        .hud-panel {
+          max-width: 240px;
+          padding: 9px 10px;
+          font-size: 11px;
+        }
+        .hud-controls {
+          display: none;
+        }
+        #scoreboard {
+          padding: 5px 10px;
+          gap: 10px;
+        }
+        .settings-grid {
+          grid-template-columns: 1fr;
+        }
+      }
     </style>
   </head>
   <body>
@@ -459,6 +601,7 @@
       </div>
       <div id="loading-status" class="loading-status">Initializing snow arena…</div>
     </div>
+    <div id="context-lost-overlay">WebGL context interrupted — restoring snow arena…</div>
     <div id="hud"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

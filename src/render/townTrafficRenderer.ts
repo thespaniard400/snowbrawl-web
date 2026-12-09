@@ -172,8 +172,9 @@ export class TownTrafficRenderer {
       const vis = this.carVisuals.get(car.id);
       if (!vis) continue;
       const pos = traffic.getCarWorldPos(car);
-      vis.root.position.set(pos.x, pos.y + vis.yOffset + car.jolt * 0.5, pos.z);
-      vis.root.rotation.set(0, pos.yaw, car.wobble * 1.4);
+      vis.root.position.set(pos.x, pos.y + vis.yOffset + car.jolt * 0.45, pos.z);
+      vis.root.rotation.set(0, pos.yaw, 0);
+      vis.body.rotation.set(-car.jolt * 0.22, 0, car.wobble * 1.4);
       vis.tailMat.color.setHex(car.braking ? 0xff2b2b : 0x5c0909);
     }
   }

@@ -44,6 +44,7 @@ export interface LaneDef {
   dirX: number;
   dirZ: number;
   isEW: boolean;
+  curbSign: 1 | -1;
   /** Intersections along this lane (S coordinates) where cars stop on red before crossing perpendicular streets. */
   stopLines: [number, number];
 }
@@ -57,12 +58,16 @@ export interface CarSim {
   v0: number;
   lat: number;
   yawOff: number;
+  swerveSign: 1 | -1;
   jolt: number;
   wobble: number;
   hits: number;
   state: CarState;
   stateT: number;
   braking: boolean;
+  crashHornPending: boolean;
+  blockedByCrash: boolean;
+  crashQueueHornCooldown: number;
 }
 
 /**
@@ -88,6 +93,8 @@ export class TownTrafficSim implements TownInteractionTarget {
 
   private clockSec = 0;
   private lastHornAt = -10;
+  private passGap = 4.5;
+  private readonly passRng = new SeededRng(404);
 
   constructor(seed = 101) {
     this.buildLanes();
@@ -102,21 +109,20 @@ export class TownTrafficSim implements TownInteractionTarget {
 
     // Right-hand traffic around the town loop:
     // North EW street (z = +sc): Eastbound (+X) on right-hand side (z = sc - lo), Westbound (-X) on z = sc + lo
-    this.lanes.push({ originX: 0, originZ: sc - lo, dirX: 1, dirZ: 0, isEW: true, stopLines: stops });
-    this.lanes.push({ originX: 0, originZ: sc + lo, dirX: -1, dirZ: 0, isEW: true, stopLines: stops });
+    this.lanes.push({ originX: 0, originZ: sc - lo, dirX: 1, dirZ: 0, isEW: true, curbSign: -1, stopLines: stops });
+    this.lanes.push({ originX: 0, originZ: sc + lo, dirX: -1, dirZ: 0, isEW: true, curbSign: -1, stopLines: stops });
 
     // South EW street (z = -sc)
-    this.lanes.push({ originX: 0, originZ: -sc - lo, dirX: 1, dirZ: 0, isEW: true, stopLines: stops });
-    this.lanes.push({ originX: 0, originZ: -sc + lo, dirX: -1, dirZ: 0, isEW: true, stopLines: stops });
+    this.lanes.push({ originX: 0, originZ: -sc - lo, dirX: 1, dirZ: 0, isEW: true, curbSign: -1, stopLines: stops });
+    this.lanes.push({ originX: 0, originZ: -sc + lo, dirX: -1, dirZ: 0, isEW: true, curbSign: -1, stopLines: stops });
 
-    // East NS street (x = -sc, screen right): Northbound (+Z) on x = -sc + lo? Wait: for +Z travel, right-hand is x - dirZ*lo? Cross(fwd(0,0,1), up(0,1,0)) = (-1,0,0) -> screen right!
-    // So right-hand curb side for +Z travel is -lo (toward -X), and for -Z travel is +lo (toward +X).
-    this.lanes.push({ originX: -sc - lo, originZ: 0, dirX: 0, dirZ: 1, isEW: false, stopLines: stops });
-    this.lanes.push({ originX: -sc + lo, originZ: 0, dirX: 0, dirZ: -1, isEW: false, stopLines: stops });
+    // East NS street (x = -sc, screen right): Northbound (+Z) on x = -sc - lo, Southbound (-Z) on x = -sc + lo
+    this.lanes.push({ originX: -sc - lo, originZ: 0, dirX: 0, dirZ: 1, isEW: false, curbSign: 1, stopLines: stops });
+    this.lanes.push({ originX: -sc + lo, originZ: 0, dirX: 0, dirZ: -1, isEW: false, curbSign: 1, stopLines: stops });
 
     // West NS street (x = +sc, screen left)
-    this.lanes.push({ originX: sc - lo, originZ: 0, dirX: 0, dirZ: 1, isEW: false, stopLines: stops });
-    this.lanes.push({ originX: sc + lo, originZ: 0, dirX: 0, dirZ: -1, isEW: false, stopLines: stops });
+    this.lanes.push({ originX: sc - lo, originZ: 0, dirX: 0, dirZ: 1, isEW: false, curbSign: 1, stopLines: stops });
+    this.lanes.push({ originX: sc + lo, originZ: 0, dirX: 0, dirZ: -1, isEW: false, curbSign: 1, stopLines: stops });
   }
 
   private spawnCars(seed: number): void {
@@ -145,12 +151,16 @@ export class TownTrafficSim implements TownInteractionTarget {
           v0,
           lat: 0,
           yawOff: 0,
+          swerveSign: lane.curbSign,
           jolt: 0,
           wobble: 0,
           hits: 0,
           state: 'drive',
           stateT: 0,
           braking: false,
+          crashHornPending: false,
+          blockedByCrash: false,
+          crashQueueHornCooldown: 0,
         });
         void lane;
       }
@@ -235,48 +245,55 @@ export class TownTrafficSim implements TownInteractionTarget {
       car.wobble *= Math.exp(-6 * cdt);
 
       if (car.state === 'swerve') {
+        const TURN_RADIUS = 5.2;
+        const MAX_SWERVE_V = 12.5;
+        const SWERVE_ACCEL = 10.0;
+        const STEER_RAMP_S = 0.07;
+
         car.stateT += cdt;
-        const p = Math.min(1, car.stateT / 0.55);
-        car.lat = p * 1.45;
-        car.yawOff = -0.34 * Math.sin(p * Math.PI * 0.75);
-        car.v = Math.max(0, car.v - 9.0 * cdt);
-        car.s += car.v * cdt;
-        car.braking = true;
-        if (car.stateT >= 0.55) {
+        car.braking = false;
+        car.v = Math.min(MAX_SWERVE_V, car.v + SWERVE_ACCEL * cdt);
+
+        const steer = Math.min(1, car.stateT / STEER_RAMP_S);
+        const nextYaw = car.yawOff + -car.swerveSign * steer * (car.v / TURN_RADIUS) * cdt;
+        car.yawOff = Math.max(-0.92, Math.min(0.92, nextYaw));
+
+        // Integrate strictly along the car's nose heading (yaw = laneYaw + yawOff)
+        car.s += car.v * Math.cos(car.yawOff) * cdt;
+        car.lat -= car.v * Math.sin(car.yawOff) * cdt;
+        if (car.s > this.laneHalfLength) car.s -= span;
+        if (car.s < -this.laneHalfLength) car.s += span;
+
+        car.wobble = car.swerveSign * 0.14 * steer;
+        const bumperLat = Math.abs(car.lat) + HALF_LEN * Math.sin(Math.abs(car.yawOff));
+
+        if (bumperLat >= 2.85 || Math.abs(car.lat) >= 1.55 || car.stateT >= 0.8) {
           car.state = 'crashed';
           car.stateT = 0;
           car.v = 0;
-          car.jolt = 0.28;
+          car.braking = true;
+          car.jolt = 0.34;
+          car.wobble = car.swerveSign * 0.22;
+          car.crashHornPending = true;
+          car.blockedByCrash = false;
           const pos = this.getCarWorldPos(car);
-          emit({ type: 'car_crash', x: pos.x, y: pos.y + 0.8, z: pos.z });
+          const fwdX = Math.sin(pos.yaw);
+          const fwdZ = Math.cos(pos.yaw);
+          const noseX = pos.x + fwdX * HALF_LEN;
+          const noseZ = pos.z + fwdZ * HALF_LEN;
+          emit({ type: 'car_crash', x: noseX, y: pos.y + 0.8, z: noseZ });
           emit({
             type: 'burst',
-            x: pos.x,
+            x: noseX,
             y: pos.y + 0.9,
-            z: pos.z,
+            z: noseZ,
             radius: 0.45,
-            awayX: -lane.dirX,
-            awayZ: -lane.dirZ,
+            awayX: -fwdX,
+            awayZ: -fwdZ,
             chunks: 10,
             speedScale: 0.55,
             life: 0.5,
           });
-          let behindCar: CarSim | undefined;
-          let bestBehind = 18.0;
-          for (const other of this.cars) {
-            if (other.id === car.id || other.laneIdx !== car.laneIdx || other.state !== 'drive') continue;
-            let ds = car.s - other.s;
-            if (ds < 0) ds += span;
-            if (ds > 0 && ds < bestBehind) {
-              bestBehind = ds;
-              behindCar = other;
-            }
-          }
-          if (behindCar && this.clockSec - this.lastHornAt > 2.5) {
-            this.lastHornAt = this.clockSec;
-            const bpos = this.getCarWorldPos(behindCar);
-            emit({ type: 'car_horn', x: bpos.x, y: bpos.y + 0.8, z: bpos.z });
-          }
         }
         continue;
       }
@@ -284,44 +301,68 @@ export class TownTrafficSim implements TownInteractionTarget {
       if (car.state === 'crashed') {
         car.stateT += cdt;
         car.braking = true;
+        if (car.crashHornPending && car.stateT >= 0.35) {
+          car.crashHornPending = false;
+          this.lastHornAt = this.clockSec;
+          const pos = this.getCarWorldPos(car);
+          emit({ type: 'car_horn', x: pos.x, y: pos.y + 0.8, z: pos.z });
+        }
         if (car.stateT >= this.crashedTime) {
           car.state = 'recover';
           car.stateT = 0;
           car.hits = 0;
+          car.crashHornPending = false;
+          car.blockedByCrash = false;
         }
         continue;
       }
 
       if (car.state === 'recover') {
+        const TURN_RADIUS = 5.2;
         car.stateT += cdt;
-        const p = Math.min(1, car.stateT / 1.2);
-        car.lat = (1 - p) * 1.45;
-        car.yawOff = (1 - p) * -0.18;
-        car.v = p * 2.5;
-        car.s += car.v * cdt;
+        const revSpeed = Math.min(2.6, 5.2 * car.stateT);
+        const vSigned = -revSpeed;
+
+        car.yawOff += -car.swerveSign * (vSigned / TURN_RADIUS) * cdt;
+        if (car.swerveSign * car.yawOff > 0) car.yawOff = 0;
+
+        car.s += vSigned * Math.cos(car.yawOff) * cdt;
+        car.lat -= vSigned * Math.sin(car.yawOff) * cdt;
+        if (car.s > this.laneHalfLength) car.s -= span;
+        if (car.s < -this.laneHalfLength) car.s += span;
+
+        car.v = 0;
         car.braking = false;
-        if (p >= 1) {
+        if (car.swerveSign * car.lat <= 0.06 || Math.abs(car.yawOff) <= 0.04 || car.stateT >= 2.8) {
           car.lat = 0;
           car.yawOff = 0;
+          car.v = 0;
           car.state = 'drive';
+          car.stateT = 0;
         }
-        if (car.s > this.laneHalfLength) car.s -= span;
         continue;
       }
 
       // 'drive' state: IDM car-following, bumper-accurate signals, cross-traffic clearance, and pedestrian yielding
       let gapToAhead = 999;
       let leadV = car.v0;
+      let leadCar: CarSim | undefined;
       for (const other of this.cars) {
         if (other.id === car.id || other.laneIdx !== car.laneIdx) continue;
         let ds = other.s - car.s;
         if (ds < 0) ds += span;
-        const gap = ds - CAR_LEN;
+        const extraGap = other.state === 'crashed' || other.state === 'recover' ? 3.8 : 0;
+        const gap = ds - CAR_LEN - extraGap;
         if (gap < gapToAhead) {
           gapToAhead = gap;
           leadV = other.v;
+          leadCar = other;
         }
       }
+      const aheadIsCrashQueue =
+        leadCar !== undefined &&
+        gapToAhead < 4.5 &&
+        (leadCar.state === 'crashed' || leadCar.state === 'recover' || leadCar.blockedByCrash);
 
       let a = gapToAhead < 900 ? this.idm(car.v, car.v0, gapToAhead, leadV) : this.idm(car.v, car.v0, 1e6, 0);
       let holdStop = false;
@@ -407,7 +448,54 @@ export class TownTrafficSim implements TownInteractionTarget {
       if (car.s > this.laneHalfLength) {
         car.s -= span;
       }
+
+      if (aheadIsCrashQueue && car.v < 0.8) {
+        if (!car.blockedByCrash) {
+          car.blockedByCrash = true;
+          car.crashQueueHornCooldown = 0.55 + ((car.id * 37) % 10) * 0.08;
+        }
+        car.crashQueueHornCooldown -= cdt;
+        if (car.crashQueueHornCooldown <= 0) {
+          if (this.clockSec - this.lastHornAt > 2.2) {
+            this.lastHornAt = this.clockSec;
+            const pos = this.getCarWorldPos(car);
+            emit({ type: 'car_horn', x: pos.x, y: pos.y + 0.8, z: pos.z });
+            car.crashQueueHornCooldown = 4.2 + ((car.id * 29) % 10) * 0.25;
+          } else {
+            car.crashQueueHornCooldown = 0.8;
+          }
+        }
+      } else if (!aheadIsCrashQueue || car.v >= 1.2) {
+        car.blockedByCrash = false;
+        car.crashQueueHornCooldown = 0;
+      }
     }
+
+    this.passGap -= cdt;
+    if (this.passGap <= 0) {
+      for (const car of this.cars) {
+        if (car.state !== 'drive' || car.v <= 3.5) continue;
+        const lead = car.v * 1.1;
+        if (car.s < -lead && car.s > -lead - 3.5) {
+          const pos = this.getCarWorldPos(car);
+          emit({ type: 'car_pass', x: pos.x, y: pos.y + 0.8, z: pos.z });
+          this.passGap = this.passRng.uniform(7.5, 14.0);
+          break;
+        }
+      }
+    }
+  }
+
+  private startSwerve(car: CarSim, pos: { x: number; y: number; z: number }, emit: (ev: SimEvent) => void): void {
+    car.state = 'swerve';
+    car.stateT = 0;
+    car.braking = false;
+    car.crashHornPending = false;
+    car.blockedByCrash = false;
+    car.crashQueueHornCooldown = 0;
+    car.swerveSign = this.lanes[car.laneIdx].curbSign;
+    car.v = Math.max(car.v + 3.2, 8.5);
+    emit({ type: 'car_skid', x: pos.x, y: pos.y + 0.5, z: pos.z });
   }
 
   handleHits(snowballs: SnowballSim[], boulders: BoulderSim[], _field: SnowFieldSim, emit: (ev: SimEvent) => void): void {
@@ -435,7 +523,6 @@ export class TownTrafficSim implements TownInteractionTarget {
           s.alive = false;
           car.hits++;
           car.wobble = 0.14;
-          car.v = Math.max(0, car.v * 0.65);
           emit({ type: 'car_hit', x: s.x, y: s.y, z: s.z });
           emit({
             type: 'burst',
@@ -450,15 +537,19 @@ export class TownTrafficSim implements TownInteractionTarget {
             life: 0.4,
           });
           if (car.hits >= this.hitsToCrash) {
-            car.state = 'swerve';
-            car.stateT = 0;
-            emit({ type: 'car_skid', x: pos.x, y: pos.y + 0.5, z: pos.z });
-          } else if (this.clockSec - this.lastHornAt > 2.5) {
-            this.lastHornAt = this.clockSec;
-            emit({ type: 'car_horn', x: pos.x, y: pos.y + 0.8, z: pos.z });
+            this.startSwerve(car, pos, emit);
+            break;
+          } else {
+            car.v = Math.max(0, car.v * 0.65);
+            if (this.clockSec - this.lastHornAt > 2.5) {
+              this.lastHornAt = this.clockSec;
+              emit({ type: 'car_horn', x: pos.x, y: pos.y + 0.8, z: pos.z });
+            }
           }
         }
       }
+
+      if (car.hits >= this.hitsToCrash) continue;
 
       for (const b of boulders) {
         if (!b.alive) continue;
@@ -470,9 +561,7 @@ export class TownTrafficSim implements TownInteractionTarget {
         if (along <= carHalfLen + b.radius && across <= carHalfWid + b.radius) {
           b.alive = false;
           car.hits = this.hitsToCrash;
-          car.state = 'swerve';
-          car.stateT = 0;
-          emit({ type: 'car_skid', x: pos.x, y: pos.y + 0.5, z: pos.z });
+          this.startSwerve(car, pos, emit);
           emit({
             type: 'burst',
             x: b.x,
@@ -482,6 +571,7 @@ export class TownTrafficSim implements TownInteractionTarget {
             awayX: -b.dirX,
             awayZ: -b.dirZ,
           });
+          break;
         }
       }
     }

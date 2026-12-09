@@ -1,6 +1,6 @@
-import { FighterSim } from './fighter';
+import { FighterInput, FighterSim } from './fighter';
 
-export type SnowMenuWordId = 'SnowBrawl' | 'Story' | 'Versus' | 'Start';
+export type SnowMenuWordId = 'SnowBrawl' | 'Story' | 'Versus' | 'HowToPlay' | 'Settings';
 
 export interface SnowMenuWord {
   id: SnowMenuWordId;
@@ -17,7 +17,7 @@ export interface SnowMenuWord {
 
 /**
  * Pure-TS front-end Snow Start Menu (port of ASnowMenu).
- * Walk a kid onto STORY, VERSUS, or START (Practice) and jump (Space / A) — or click the word directly.
+ * Walk a kid onto STORY, VERSUS, HOW TO PLAY, or SETTINGS and press Throw (LMB / RT).
  */
 export class SnowMenuSim {
   readonly words: SnowMenuWord[] = [
@@ -26,11 +26,11 @@ export class SnowMenuSim {
       label: 'SNOWBRAWL',
       texFile: 'T_SnowText_SnowBrawl.webp',
       x: 0,
-      z: 6.4,
-      height: 2.5,
+      z: 9.25,
+      height: 5.9,
       aspect: 4.0,
-      inkHalfW: 4.1,
-      inkHalfH: 0.75,
+      inkHalfW: 10.6,
+      inkHalfH: 1.85,
       selectable: false,
     },
     {
@@ -38,11 +38,11 @@ export class SnowMenuSim {
       label: 'STORY',
       texFile: 'T_SnowText_Story.webp',
       x: 0,
-      z: 2.2,
-      height: 1.9,
+      z: 3.55,
+      height: 3.75,
       aspect: 2.0,
-      inkHalfW: 1.6,
-      inkHalfH: 0.65,
+      inkHalfW: 3.3,
+      inkHalfH: 1.08,
       selectable: true,
     },
     {
@@ -50,34 +50,46 @@ export class SnowMenuSim {
       label: 'VERSUS',
       texFile: 'T_SnowText_Versus.webp',
       x: 0,
-      z: -0.7,
-      height: 1.9,
-      aspect: 4.0,
-      inkHalfW: 2.1,
-      inkHalfH: 0.65,
+      z: 0.5,
+      height: 3.75,
+      aspect: 3.0,
+      inkHalfW: 4.7,
+      inkHalfH: 1.08,
       selectable: true,
     },
     {
-      id: 'Start',
-      label: 'PRACTICE',
-      texFile: 'T_SnowText_Start.webp',
+      id: 'HowToPlay',
+      label: 'HOW TO PLAY',
+      texFile: 'T_SnowText_HowToPlay.webp',
       x: 0,
-      z: -3.6,
-      height: 1.8,
-      aspect: 2.0,
-      inkHalfW: 1.4,
-      inkHalfH: 0.62,
+      z: -2.55,
+      height: 3.75,
+      aspect: 4.5,
+      inkHalfW: 7.3,
+      inkHalfH: 1.08,
+      selectable: true,
+    },
+    {
+      id: 'Settings',
+      label: 'SETTINGS',
+      texFile: 'T_SnowText_Settings.webp',
+      x: 0,
+      z: -5.6,
+      height: 3.75,
+      aspect: 3.5,
+      inkHalfW: 5.7,
+      inkHalfH: 1.08,
       selectable: true,
     },
   ];
 
   hoveredId: SnowMenuWordId | null = null;
-  private wasGrounded = new Map<string, boolean>();
+  private wasThrowHeld = new Map<string, boolean>();
   private selectCooldown = 0;
 
   reset(): void {
     this.hoveredId = null;
-    this.wasGrounded.clear();
+    this.wasThrowHeld.clear();
     this.selectCooldown = 0.35;
   }
 
@@ -86,8 +98,8 @@ export class SnowMenuSim {
     return Math.abs(x - w.x) <= w.inkHalfW && Math.abs(z - w.z) <= w.inkHalfH;
   }
 
-  /** Updates hover glow and returns the word ID picked if a human jumped while standing on it. */
-  step(dt: number, fighters: readonly FighterSim[]): SnowMenuWordId | null {
+  /** Updates hover glow and returns the word ID picked if a human pressed Throw while standing on it. */
+  step(dt: number, fighters: readonly FighterSim[], humanInputs: Record<string, FighterInput>): SnowMenuWordId | null {
     if (this.selectCooldown > 0) {
       this.selectCooldown -= dt;
     }
@@ -108,12 +120,15 @@ export class SnowMenuSim {
         nextHover = overWord.id;
       }
 
-      const prevG = this.wasGrounded.get(f.id) ?? true;
-      // Trigger on takeoff (just left ground via jump) while standing over a selectable word
-      if (this.selectCooldown <= 0 && overWord && prevG && !f.grounded && f.vy > 1.5) {
+      const inp = humanInputs[f.id] ?? (f.id !== 'p1' ? humanInputs['p2'] : undefined);
+      const throwNow = Boolean(inp?.throwHeld && !inp?.rollHeld && !f.rolling);
+      const prevThrow = this.wasThrowHeld.get(f.id) ?? false;
+
+      // Trigger on Throw press while standing over a selectable word
+      if (this.selectCooldown <= 0 && overWord && throwNow && !prevThrow) {
         picked = overWord.id;
       }
-      this.wasGrounded.set(f.id, f.grounded);
+      this.wasThrowHeld.set(f.id, throwNow);
     }
 
     this.hoveredId = nextHover;

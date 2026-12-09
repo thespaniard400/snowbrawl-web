@@ -6,6 +6,8 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { TOWN } from '../sim/coords';
 import { TownMaterialBank } from './townMaterials';
 
+export type GraphicsQuality = 'high' | 'medium' | 'low';
+
 export interface TodKey {
   sunElevDeg: number;
   sunAzimDeg: number; // 0 = East (screen-right -X), 90 = South (-Z), 180 = West (screen-left +X)
@@ -118,6 +120,8 @@ export class TimeOfDayRig {
   private readonly sunOrb: THREE.Mesh;
   private readonly sunRayLine: THREE.Line;
   private readonly sunTargetRing: THREE.Mesh;
+  private readonly postSupported: boolean;
+  private quality: GraphicsQuality = 'high';
   private useComposer = false;
   private clock = 0;
 
@@ -210,7 +214,8 @@ export class TimeOfDayRig {
     const hasFloatRT =
       renderer.capabilities.isWebGL2 &&
       (renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float'));
-    this.useComposer = enablePost && hasFloatRT;
+    this.postSupported = enablePost && hasFloatRT;
+    this.useComposer = this.postSupported;
 
     this.composer = new EffectComposer(renderer);
     this.composer.addPass(new RenderPass(scene, camera));
@@ -219,6 +224,34 @@ export class TimeOfDayRig {
     this.composer.addPass(new OutputPass());
 
     this.setClock(0);
+  }
+
+  getQuality(): GraphicsQuality {
+    return this.quality;
+  }
+
+  setQuality(q: GraphicsQuality): void {
+    this.quality = q;
+    const targetDpr =
+      q === 'high' ? Math.min(window.devicePixelRatio, 2) : q === 'medium' ? Math.min(window.devicePixelRatio, 1.5) : 1;
+    this.renderer.setPixelRatio(targetDpr);
+
+    const shadowSize = q === 'high' ? 2048 : q === 'medium' ? 1024 : 512;
+    if (this.sun.shadow.mapSize.x !== shadowSize) {
+      this.sun.shadow.mapSize.set(shadowSize, shadowSize);
+      if (this.sun.shadow.map) {
+        this.sun.shadow.map.dispose();
+        this.sun.shadow.map = null;
+      }
+      this.sun.shadow.needsUpdate = true;
+    }
+
+    this.useComposer = q !== 'low' && this.postSupported;
+    const size = new THREE.Vector2();
+    this.renderer.getSize(size);
+    this.composer.setPixelRatio(targetDpr);
+    this.resize(size.x, size.y);
+    this.setClock(this.clock);
   }
 
   render(): void {
@@ -345,9 +378,11 @@ export class TimeOfDayRig {
       l.intensity = lampI;
       l.visible = lampI > 0.05;
     }
-    for (const l of this.spillLamps) {
-      l.intensity = spillI;
-      l.visible = spillI > 0.05;
+    for (let i = 0; i < this.spillLamps.length; i++) {
+      const l = this.spillLamps[i];
+      const activeByQuality = this.quality === 'high' || (this.quality === 'medium' && i % 2 === 0);
+      l.intensity = activeByQuality ? spillI : 0;
+      l.visible = activeByQuality && spillI > 0.05;
     }
 
     this.bank.windowGlowUniform.value = THREE.MathUtils.lerp(a.windowGlow, b.windowGlow, u);

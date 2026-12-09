@@ -23,15 +23,37 @@ const KEY_TO_GROUP: Record<SfxKey | 'TrafficBed', string> = {
 export class SfxEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private trafficBedGain: GainNode | null = null;
+  private reverbNode: ConvolverNode | null = null;
+  private reverbSendGain: GainNode | null = null;
   private readonly buffers = new Map<string, AudioBuffer[]>();
   private readonly lastIdx = new Map<string, number>();
   private loadingStarted = false;
   private trafficBedStarted = false;
   private trafficBedNode: AudioBufferSourceNode | null = null;
   muted = false;
+  masterVolume = 0.85;
+  ambientVolume = 0.65;
 
   private readonly camRight = new THREE.Vector3();
   private readonly toSound = new THREE.Vector3();
+
+  private createOutdoorReverb(ctx: AudioContext): AudioBuffer {
+    const length = Math.max(1, Math.floor(ctx.sampleRate * 1.05));
+    const buf = ctx.createBuffer(2, length, ctx.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const data = buf.getChannelData(ch);
+      let lp = 0;
+      for (let i = 0; i < length; i++) {
+        const t = i / length;
+        const env = Math.pow(1 - t, 2.6) * 0.25;
+        const white = (Math.random() * 2 - 1) * env;
+        lp = lp * 0.65 + white * 0.35;
+        data[i] = lp;
+      }
+    }
+    return buf;
+  }
 
   unlock(): void {
     if (!this.ctx) {
@@ -39,8 +61,15 @@ export class SfxEngine {
       if (!AC) return;
       this.ctx = new AC();
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = this.muted ? 0 : 0.85;
+      this.masterGain.gain.value = this.muted ? 0 : this.masterVolume;
       this.masterGain.connect(this.ctx.destination);
+
+      this.reverbNode = this.ctx.createConvolver();
+      this.reverbNode.buffer = this.createOutdoorReverb(this.ctx);
+      this.reverbSendGain = this.ctx.createGain();
+      this.reverbSendGain.gain.value = 0.18;
+      this.reverbSendGain.connect(this.reverbNode);
+      this.reverbNode.connect(this.masterGain);
     }
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume();
@@ -54,7 +83,21 @@ export class SfxEngine {
   setMuted(muted: boolean): void {
     this.muted = muted;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setValueAtTime(muted ? 0 : 0.85, this.ctx.currentTime);
+      this.masterGain.gain.setValueAtTime(muted ? 0 : this.masterVolume, this.ctx.currentTime);
+    }
+  }
+
+  setMasterVolume(v: number): void {
+    this.masterVolume = Math.max(0, Math.min(1, v));
+    if (this.masterGain && this.ctx && !this.muted) {
+      this.masterGain.gain.setValueAtTime(this.masterVolume, this.ctx.currentTime);
+    }
+  }
+
+  setAmbientVolume(v: number): void {
+    this.ambientVolume = Math.max(0, Math.min(1, v));
+    if (this.trafficBedGain && this.ctx) {
+      this.trafficBedGain.gain.setValueAtTime(0.08 * this.ambientVolume, this.ctx.currentTime);
     }
   }
 
@@ -106,7 +149,8 @@ export class SfxEngine {
     lpf.frequency.value = 3200;
 
     const gain = this.ctx.createGain();
-    gain.gain.value = 0.08;
+    gain.gain.value = 0.08 * this.ambientVolume;
+    this.trafficBedGain = gain;
 
     src.connect(lpf);
     lpf.connect(gain);
@@ -162,6 +206,9 @@ export class SfxEngine {
     lpf.connect(gain);
     gain.connect(panner);
     panner.connect(this.masterGain);
+    if (this.reverbSendGain) {
+      panner.connect(this.reverbSendGain);
+    }
     src.start();
   }
 }

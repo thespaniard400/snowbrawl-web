@@ -1,5 +1,6 @@
 import { BotBrain } from './botBrain';
 import { createIdleInput, FighterInput, FighterSim, SimEvent, StepCallbacks, ThrowLaunchData } from './fighter';
+import { MenuLobberController } from './menuLobber';
 import { BoulderSim, SnowballSim } from './projectiles';
 import { SnowFieldSim } from './snowField';
 import { SnowMenuSim, SnowMenuWordId } from './snowMenu';
@@ -23,6 +24,7 @@ export class GameWorld {
   readonly boulders: BoulderSim[] = [];
   readonly events: SimEvent[] = [];
   readonly bots = new Map<string, BotBrain>();
+  private readonly menuLobbers = new Map<string, MenuLobberController>();
 
   mode: GameMode = 'menu';
   matchPhase: MatchPhase = 'menu';
@@ -40,6 +42,13 @@ export class GameWorld {
   autoReviveSeconds = 3.5;
 
   private nextEntityId = 1;
+  private pendingMenuAction: 'HowToPlay' | 'Settings' | null = null;
+
+  consumePendingMenuAction(): 'HowToPlay' | 'Settings' | null {
+    const act = this.pendingMenuAction;
+    this.pendingMenuAction = null;
+    return act;
+  }
 
   constructor(field = new SnowFieldSim(), initialMode: GameMode = 'menu') {
     this.field = field;
@@ -72,7 +81,7 @@ export class GameWorld {
     if (this.mode === 'menu') {
       const hasP2 = this.getFighter('p2');
       if (enabled && !hasP2) {
-        this.fighters.push(new FighterSim('p2', 1, true, 2.2, -7.8, 0));
+        this.fighters.push(new FighterSim('p2', 1, true, 2.2, -10.55, 0));
       } else if (!enabled && hasP2) {
         const idx = this.fighters.indexOf(hasP2);
         if (idx >= 0) this.fighters.splice(idx, 1);
@@ -106,6 +115,15 @@ export class GameWorld {
     }
   }
 
+  private sculptMenuMounds(): void {
+    // Two playful flanking snow mounds clear of SnowBrawl (z >= 7.4), Story/Versus (|x| <= 4.7), and side fences (|x| = 12.32)
+    this.field.applyBrush(-5.9, 3.6, 1.55, 0.92);
+    this.field.applyBrush(-6.7, 3.0, 1.15, 0.58);
+
+    this.field.applyBrush(5.9, 3.2, 1.55, 0.90);
+    this.field.applyBrush(6.7, 3.8, 1.15, 0.56);
+  }
+
   startMode(mode: GameMode, resetSnowField = true): void {
     this.mode = mode;
     if (resetSnowField) {
@@ -116,6 +134,7 @@ export class GameWorld {
     this.events.length = 0;
     this.fighters.length = 0;
     this.bots.clear();
+    this.menuLobbers.clear();
 
     this.round = 1;
     this.teamWins[0] = 0;
@@ -127,11 +146,47 @@ export class GameWorld {
 
     if (mode === 'menu') {
       this.matchPhase = 'menu';
+      this.pendingMenuAction = null;
       this.menu.reset();
-      this.fighters.push(new FighterSim('p1', 0, true, 0, -7.8, 0));
+      this.sculptMenuMounds();
+
+      this.fighters.push(new FighterSim('p1', 0, true, 0, -10.55, 0));
       if (this.coopMode) {
-        this.fighters.push(new FighterSim('p2', 1, true, 2.2, -7.8, 0));
+        this.fighters.push(new FighterSim('p2', 1, true, 2.2, -10.55, 0));
       }
+
+      // Two playful ambient kids peeking around the flanking mounds & lobbing snowballs across the menu
+      this.fighters.push(new FighterSim('menu_red', 0, false, -7.1, 3.6, Math.PI * 0.5));
+      this.menuLobbers.set(
+        'menu_red',
+        new MenuLobberController({
+          homeX: -7.1,
+          homeZ: 3.6,
+          peekSpots: [
+            [-5.3, 4.4],
+            [-5.3, 2.7],
+          ],
+          targetId: 'menu_blue',
+          seed: 701,
+          initialDelay: 0.35,
+        })
+      );
+
+      this.fighters.push(new FighterSim('menu_blue', 1, false, 7.1, 3.2, -Math.PI * 0.5));
+      this.menuLobbers.set(
+        'menu_blue',
+        new MenuLobberController({
+          homeX: 7.1,
+          homeZ: 3.2,
+          peekSpots: [
+            [5.3, 4.0],
+            [5.3, 2.3],
+          ],
+          targetId: 'menu_red',
+          seed: 702,
+          initialDelay: 1.55,
+        })
+      );
       return;
     }
 
@@ -184,7 +239,10 @@ export class GameWorld {
   selectMenuWord(id: SnowMenuWordId): void {
     if (id === 'Story') this.startMode('story', true);
     else if (id === 'Versus') this.startMode('versus', true);
-    else if (id === 'Start') this.startMode('practice', true);
+    else if (id === 'HowToPlay' || id === 'Settings') {
+      this.pendingMenuAction = id;
+      this.menu.reset();
+    }
   }
 
   startNextRound(): void {
@@ -274,6 +332,9 @@ export class GameWorld {
         } else {
           inp = humanInputs[f.id] ?? p2HumanInput ?? createIdleInput(f.aimYaw);
         }
+      } else if (this.matchPhase === 'menu') {
+        const lobber = this.menuLobbers.get(f.id);
+        inp = lobber ? lobber.step(clampedDt, f, this.fighters) : createIdleInput(f.aimYaw);
       } else if (this.matchPhase === 'playing') {
         const bot = this.bots.get(f.id);
         inp = bot ? bot.step(clampedDt, f, this.field, this.fighters) : createIdleInput(f.aimYaw);
@@ -313,9 +374,9 @@ export class GameWorld {
       if (!this.boulders[i].alive) this.boulders.splice(i, 1);
     }
 
-    // Menu selection check (walk onto word + jump)
+    // Menu selection check (walk onto word + press Throw)
     if (this.matchPhase === 'menu') {
-      const picked = this.menu.step(clampedDt, this.fighters);
+      const picked = this.menu.step(clampedDt, this.fighters, humanInputs);
       if (picked) {
         this.selectMenuWord(picked);
       }
