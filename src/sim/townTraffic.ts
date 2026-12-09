@@ -38,6 +38,24 @@ export const CAR_MODEL_WEIGHTS = [
   'car_firetruck',
 ] as const;
 
+const CIVILIAN_CAR_MODELS = [
+  'car_red',
+  'car_blue',
+  'car_suv_yellow',
+  'car_jeep_green',
+  'car_pickup_orange',
+] as const;
+
+function shuffleInPlace<T>(arr: T[], rng: SeededRng): T[] {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(rng.next() * (i + 1));
+    const tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+  }
+  return arr;
+}
+
 export interface LaneDef {
   originX: number;
   originZ: number;
@@ -131,6 +149,32 @@ export class TownTrafficSim implements TownInteractionTarget {
     const span = this.laneHalfLength * 2;
     const spacing = span / this.carsPerLane;
 
+    const totalSlots = this.lanes.length * this.carsPerLane;
+    const emergencySlots = new Map<string, string>();
+    const ewLanes = shuffleInPlace(
+      this.lanes.map((l, i) => (l.isEW ? i : -1)).filter((i) => i >= 0),
+      rng
+    );
+    const nsLanes = shuffleInPlace(
+      this.lanes.map((l, i) => (!l.isEW ? i : -1)).filter((i) => i >= 0),
+      rng
+    );
+    if (ewLanes.length >= 2) {
+      emergencySlots.set(`${ewLanes[0]}:${Math.floor(rng.next() * this.carsPerLane)}`, 'car_police');
+      emergencySlots.set(`${ewLanes[1]}:${Math.floor(rng.next() * this.carsPerLane)}`, 'car_firetruck');
+    }
+    if (nsLanes.length >= 2) {
+      emergencySlots.set(`${nsLanes[0]}:${Math.floor(rng.next() * this.carsPerLane)}`, 'car_police');
+      emergencySlots.set(`${nsLanes[1]}:${Math.floor(rng.next() * this.carsPerLane)}`, 'car_firetruck');
+    }
+
+    const remainingCount = Math.max(0, totalSlots - emergencySlots.size);
+    const civilianDeck: string[] = [];
+    for (let i = 0; i < remainingCount; i++) {
+      civilianDeck.push(CIVILIAN_CAR_MODELS[i % CIVILIAN_CAR_MODELS.length]);
+    }
+    shuffleInPlace(civilianDeck, rng);
+
     for (let li = 0; li < this.lanes.length; li++) {
       const lane = this.lanes[li];
       const baseOffset = rng.uniform(0, spacing * 0.6);
@@ -142,10 +186,11 @@ export class TownTrafficSim implements TownInteractionTarget {
         }
         if (s < -this.laneHalfLength) s += span;
         const v0 = this.cruiseSpeed * rng.uniform(0.9, 1.12);
+        const modelName = emergencySlots.get(`${li}:${k}`) ?? civilianDeck.pop() ?? rng.choice(CAR_MODEL_WEIGHTS);
         this.cars.push({
           id: id++,
           laneIdx: li,
-          modelName: rng.choice(CAR_MODEL_WEIGHTS),
+          modelName,
           s,
           v: v0 * 0.6,
           v0,

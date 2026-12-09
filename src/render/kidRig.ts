@@ -104,8 +104,11 @@ export class KidRig {
   private readonly rollBallMesh: THREE.Mesh;
   private readonly groundRing: THREE.Mesh;
 
-  private readonly baseTeamColor: THREE.Color;
+  private baseTeamColor: THREE.Color;
+  private currentTeam: number;
   private readonly teamColorUniform = { value: new THREE.Color() };
+  private nameSprite: THREE.Sprite | null = null;
+  private nameCacheKey = '';
 
   private currentClip: KidClipName | null = null;
   private oneShotLeft = 0;
@@ -124,6 +127,7 @@ export class KidRig {
     this.id = id;
     this.root.name = `KidRig_${id}`;
     this.clips = template.clips;
+    this.currentTeam = team;
     this.baseTeamColor = (TEAM_COLORS[team] ?? TEAM_COLORS[0]).clone();
     this.teamColorUniform.value.copy(this.baseTeamColor);
 
@@ -181,6 +185,60 @@ export class KidRig {
     return this.currentClip;
   }
 
+  setTeam(team: number): void {
+    if (team === this.currentTeam) return;
+    this.currentTeam = team;
+    this.baseTeamColor = (TEAM_COLORS[team] ?? TEAM_COLORS[0]).clone();
+    const ringMat = this.groundRing.material as THREE.MeshBasicMaterial;
+    ringMat.color.setHex(team === 0 ? 0xf97316 : 0x38bdf8);
+  }
+
+  setNameLabel(name: string | null, team: number, isLocal: boolean): void {
+    if (!name) {
+      if (this.nameSprite) this.nameSprite.visible = false;
+      return;
+    }
+    const key = `${name}|${team}|${isLocal ? 1 : 0}`;
+    if (key === this.nameCacheKey && this.nameSprite) {
+      this.nameSprite.visible = true;
+      return;
+    }
+    this.nameCacheKey = key;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 64;
+    const ctx = canvas.getContext('2d')!;
+    ctx.font = 'bold 28px system-ui, -apple-system, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const label = isLocal ? `${name} (You)` : name;
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = 'rgba(11, 16, 32, 0.92)';
+    ctx.strokeText(label, 128, 32);
+    ctx.fillStyle = team === 0 ? '#fca5a5' : '#7dd3fc';
+    ctx.fillText(label, 128, 32);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+
+    if (!this.nameSprite) {
+      const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+      this.nameSprite = new THREE.Sprite(mat);
+      this.nameSprite.scale.set(1.75, 0.44, 1);
+      this.nameSprite.position.y = 2.05;
+      this.nameSprite.renderOrder = 10;
+      this.root.add(this.nameSprite);
+    } else {
+      const mat = this.nameSprite.material as THREE.SpriteMaterial;
+      mat.map?.dispose();
+      mat.map = tex;
+      mat.needsUpdate = true;
+    }
+    this.nameSprite.visible = true;
+  }
+
   private playClip(clip: KidClipName, loop: boolean, rate = 1.0, startAt = 0, fadeSec = 0.1): void {
     const next = this.actions[clip];
     if (!next) return;
@@ -233,6 +291,7 @@ export class KidRig {
   }
 
   sync(fighter: FighterSim, dt: number, boulderVisuals: ReadonlyMap<number, BoulderVisualTransform>): void {
+    this.setTeam(fighter.team);
     // 1) Hit flash tinting
     if (fighter.hitFlashLeft > 0) {
       const a = 0.45 * (fighter.hitFlashLeft / 0.15);

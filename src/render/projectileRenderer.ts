@@ -1,7 +1,16 @@
 import * as THREE from 'three';
 import { FighterSim, HEATER_CHARGE, predictThrowPath } from '../sim/fighter';
-import { GameWorld } from '../sim/gameWorld';
+import { BoulderSim, SnowballSim } from '../sim/projectiles';
+import { SnowFieldSim } from '../sim/snowField';
 import { BoulderVisualTransform } from './kidRig';
+
+export interface ProjectileSyncView {
+  field: SnowFieldSim;
+  fighters: readonly FighterSim[];
+  snowballs: readonly SnowballSim[];
+  boulders: readonly BoulderSim[];
+  getFighter(id: string): FighterSim | undefined;
+}
 
 interface BurstChunk {
   x: number;
@@ -39,6 +48,7 @@ export class ProjectileRenderer {
   private readonly ballMeshes = new Map<number, THREE.Mesh>();
   private readonly boulderGroups = new Map<number, { root: THREE.Group; spin: THREE.Mesh }>();
   readonly boulderTransforms = new Map<number, BoulderVisualTransform>();
+  private warmupGroup: THREE.Group | null = null;
 
   // Trajectory dots (P1 orange, P2 sky cyan)
   private readonly p1Dots: THREE.InstancedMesh;
@@ -81,6 +91,33 @@ export class ProjectileRenderer {
     this.burstInstanced.count = 0;
     this.burstInstanced.frustumCulled = false;
     this.group.add(this.burstInstanced);
+  }
+
+  /** Pre-mounts one snowball + boulder mesh during boot shader warmup so first throws never hitch. */
+  setWarmupVisible(on: boolean): void {
+    if (on) {
+      if (!this.warmupGroup) {
+        const g = new THREE.Group();
+        const ball = new THREE.Mesh(this.ballGeom, this.ballMat);
+        ball.castShadow = true;
+        ball.scale.setScalar(0.001);
+        ball.frustumCulled = false;
+
+        const boulder = new THREE.Mesh(this.boulderGeom, this.boulderMat);
+        boulder.castShadow = true;
+        boulder.receiveShadow = true;
+        boulder.scale.setScalar(0.001);
+        boulder.frustumCulled = false;
+
+        g.add(ball, boulder);
+        this.group.add(g);
+        this.warmupGroup = g;
+      }
+      this.warmupGroup.visible = true;
+    } else if (this.warmupGroup) {
+      this.group.remove(this.warmupGroup);
+      this.warmupGroup = null;
+    }
   }
 
   spawnBurst(
@@ -131,7 +168,7 @@ export class ProjectileRenderer {
     }
   }
 
-  private updateDotsForFighter(mesh: THREE.InstancedMesh, world: GameWorld, fighter: FighterSim | undefined): void {
+  private updateDotsForFighter(mesh: THREE.InstancedMesh, world: ProjectileSyncView, fighter: FighterSim | undefined): void {
     if (!fighter || !fighter.isHuman || fighter.knockedOut || fighter.celebrating) {
       mesh.count = 0;
       return;
@@ -182,7 +219,7 @@ export class ProjectileRenderer {
     mesh.instanceMatrix.needsUpdate = true;
   }
 
-  sync(world: GameWorld, dt: number, showDots: boolean): void {
+  sync(world: ProjectileSyncView, dt: number, showDots: boolean, localFighterId = 'p1', showP2Dots = true): void {
     // 1) Snowballs
     const liveBalls = new Set<number>();
     for (const s of world.snowballs) {
@@ -244,8 +281,12 @@ export class ProjectileRenderer {
 
     // 3) Trajectory dots
     if (showDots) {
-      this.updateDotsForFighter(this.p1Dots, world, world.getFighter('p1'));
-      this.updateDotsForFighter(this.p2Dots, world, world.getFighter('p2'));
+      this.updateDotsForFighter(this.p1Dots, world, world.getFighter(localFighterId));
+      if (showP2Dots) {
+        this.updateDotsForFighter(this.p2Dots, world, world.getFighter('p2'));
+      } else {
+        this.p2Dots.count = 0;
+      }
     } else {
       this.p1Dots.count = 0;
       this.p2Dots.count = 0;

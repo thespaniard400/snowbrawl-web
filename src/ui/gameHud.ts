@@ -1,6 +1,7 @@
 import { ActiveInputMode } from '../input/inputManager';
 import { FighterSim } from '../sim/fighter';
 import { GameWorld } from '../sim/gameWorld';
+import { NetWorldSnap } from '../sim/netProtocol';
 import { SnowMenuWordId } from '../sim/snowMenu';
 
 export type PlayToolMode = 'play' | 'sculpt';
@@ -19,6 +20,11 @@ export interface GameHudCallbacks {
 }
 
 const TOD_NAMES = ['DAY', 'EVENING', 'NIGHT'] as const;
+
+function todLabel(t: number): string {
+  const w = ((t % 3) + 3) % 3;
+  return w >= 2.35 ? 'DAWN' : w >= 1.65 ? 'NIGHT' : w >= 0.75 ? 'EVENING' : 'DAY';
+}
 
 /**
  * Full Phase 3 HUD: top-left compact control bar, top-center Best-of-3 scoreboard,
@@ -280,7 +286,7 @@ export class GameHud {
     if (isMatch) {
       this.sbRedScoreEl.textContent = String(world.teamWins[0]);
       this.sbBlueScoreEl.textContent = String(world.teamWins[1]);
-      const todName = TOD_NAMES[Math.min(2, Math.max(0, Math.round(todClock)))];
+      const todName = todLabel(todClock);
       this.sbRoundEl.textContent = `ROUND ${world.round} · ${todName}`;
       const sec = Math.ceil(world.roundTimeLeft);
       const mm = Math.floor(sec / 60);
@@ -346,6 +352,79 @@ export class GameHud {
 
     if (p1) updateCard(this.p1Els, p1);
     if (second) updateCard(this.p2Els, second);
+  }
+
+  syncOnline(snap: NetWorldSnap, todClock: number, isTouch = false, localFighterId: string | null = null): void {
+    const inMatch = snap.phase !== 'lobby';
+    this.scoreboardEl.style.display = inMatch ? 'flex' : 'none';
+    this.menuBarEl.style.display = 'none';
+
+    if (inMatch) {
+      this.sbRedScoreEl.textContent = String(snap.wins[0]);
+      this.sbBlueScoreEl.textContent = String(snap.wins[1]);
+      const todName = todLabel(todClock);
+      this.sbRoundEl.textContent = `ONLINE R${snap.round} · ${todName}`;
+      const sec = Math.ceil(snap.timeLeft);
+      const mm = Math.floor(sec / 60);
+      const ss = String(sec % 60).padStart(2, '0');
+      this.sbClockEl.textContent = `${mm}:${ss}`;
+
+      const redAlive = snap.fighters.filter((f) => f.t === 0 && f.ko === 0).length;
+      const blueAlive = snap.fighters.filter((f) => f.t === 1 && f.ko === 0).length;
+      for (let i = 0; i < 3; i++) {
+        this.sbRedDots[i]?.classList.toggle('on', i < redAlive);
+        this.sbBlueDots[i]?.classList.toggle('on', i < blueAlive);
+      }
+    }
+
+    if (snap.phase === 'round_over') {
+      this.bannerEl.style.display = 'flex';
+      const wTxt = snap.lastWinner === 0 ? 'RED TEAM WINS' : snap.lastWinner === 1 ? 'BLUE TEAM WINS' : 'ROUND DRAW';
+      this.bannerTitleEl.textContent = `${wTxt} ROUND ${snap.round}!`;
+      const nextTod = TOD_NAMES[Math.min(2, snap.round)];
+      this.bannerSubEl.textContent = `Score: Red ${snap.wins[0]} – ${snap.wins[1]} Blue · Next: Round ${snap.round + 1} (${nextTod})`;
+      this.btnNextRound.style.display = 'inline-block';
+      this.btnPlayAgain.style.display = 'none';
+    } else if (snap.phase === 'match_over') {
+      this.bannerEl.style.display = 'flex';
+      const champ =
+        snap.wins[0] > snap.wins[1]
+          ? 'RED TEAM WINS THE MATCH!'
+          : snap.wins[1] > snap.wins[0]
+            ? 'BLUE TEAM WINS THE MATCH!'
+            : 'MATCH DRAW!';
+      this.bannerTitleEl.textContent = champ;
+      this.bannerSubEl.textContent = `Final Score: Red ${snap.wins[0]} – ${snap.wins[1]} Blue · Returning to lobby…`;
+      this.btnNextRound.style.display = 'none';
+      this.btnPlayAgain.style.display = 'inline-block';
+    } else {
+      this.bannerEl.style.display = 'none';
+    }
+
+    if (!this.showDebugCards || isTouch) {
+      this.cardsWrap.style.display = 'none';
+      return;
+    }
+    const mine = localFighterId ? snap.fighters.find((f) => f.id === localFighterId) : undefined;
+    if (!mine) {
+      this.cardsWrap.style.display = 'none';
+      return;
+    }
+    this.cardsWrap.style.display = 'flex';
+    this.p2Els.root.style.display = 'none';
+    this.p1Els.title.textContent = mine.t === 0 ? 'You · Red' : 'You · Blue';
+    this.p1Els.root.classList.toggle('pcard-red', mine.t === 0);
+    this.p1Els.root.classList.toggle('pcard-blue', mine.t !== 0);
+    const hpLeft = Math.max(0, 3 - mine.ht);
+    for (let i = 0; i < this.p1Els.hpPips.length; i++) {
+      this.p1Els.hpPips[i].classList.toggle('filled', mine.ko === 0 && i < hpLeft);
+    }
+    for (let i = 0; i < this.p1Els.ammoPips.length; i++) {
+      this.p1Els.ammoPips[i].classList.toggle('filled', i < mine.am);
+    }
+    this.p1Els.badge.style.display = mine.ko === 1 ? 'inline-block' : 'none';
+    this.p1Els.badge.textContent = mine.ko === 1 ? 'KO' : '';
+    this.p1Els.barWrap.style.display = 'none';
   }
 }
 

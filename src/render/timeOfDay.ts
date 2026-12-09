@@ -101,6 +101,10 @@ export const DEFAULT_KEYS: TodKey[] = [
   },
 ];
 
+const DAWN_MOON_COLOR = new THREE.Color('#8ea4d6');
+const DAWN_SUN_COLOR = new THREE.Color('#ffca96');
+const DAWN_FOG_GLOW = new THREE.Color('#ffb58a');
+
 export class TimeOfDayRig {
   readonly sun: THREE.DirectionalLight;
   readonly hemi: THREE.HemisphereLight;
@@ -275,7 +279,7 @@ export class TimeOfDayRig {
   }
 
   getActiveKeyIndex(): number {
-    return Math.min(this.keys.length - 1, Math.max(0, Math.round(this.clock)));
+    return ((Math.round(this.clock) % this.keys.length) + this.keys.length) % this.keys.length;
   }
 
   getKey(index: number): TodKey {
@@ -321,19 +325,49 @@ export class TimeOfDayRig {
   }
 
   setClock(t: number): void {
-    const clamped = Math.max(0, Math.min(this.keys.length - 1, t));
-    this.clock = clamped;
-    const i0 = Math.min(Math.floor(clamped), this.keys.length - 2);
-    const i1 = i0 + 1;
-    const frac = clamped - i0;
+    const wrapped = ((t % 3) + 3) % 3;
+    this.clock = wrapped;
+
+    const isDawn = wrapped >= 2;
+    const i0 = isDawn ? 2 : Math.min(Math.floor(wrapped), 1);
+    const i1 = isDawn ? 0 : i0 + 1;
+    const frac = wrapped - i0;
     const u = frac * frac * (3 - 2 * frac);
     const a = this.keys[i0];
     const b = this.keys[i1];
 
-    const elev = THREE.MathUtils.degToRad(THREE.MathUtils.lerp(a.sunElevDeg, b.sunElevDeg, u));
-    const azim = THREE.MathUtils.degToRad(THREE.MathUtils.lerp(a.sunAzimDeg, b.sunAzimDeg, u));
     const tx = THREE.MathUtils.lerp(a.sunTargetX, b.sunTargetX, u);
     const tz = THREE.MathUtils.lerp(a.sunTargetZ, b.sunTargetZ, u);
+
+    let elevDeg: number;
+    let azimDeg: number;
+    let sunIntensity: number;
+
+    if (!isDawn) {
+      elevDeg = THREE.MathUtils.lerp(a.sunElevDeg, b.sunElevDeg, u);
+      azimDeg = THREE.MathUtils.lerp(a.sunAzimDeg, b.sunAzimDeg, u);
+      this.sun.color.copy(a.sunColor).lerp(b.sunColor, u);
+      sunIntensity = THREE.MathUtils.lerp(a.sunIntensity, b.sunIntensity, u);
+    } else if (u < 0.35) {
+      // Moon sets softly toward the West before eastern sunrise begins
+      const m = u / 0.35;
+      const ms = m * m * (3 - 2 * m);
+      elevDeg = THREE.MathUtils.lerp(a.sunElevDeg, 10, ms);
+      azimDeg = THREE.MathUtils.lerp(a.sunAzimDeg, 174, ms);
+      this.sun.color.copy(a.sunColor).lerp(DAWN_MOON_COLOR, ms);
+      sunIntensity = THREE.MathUtils.lerp(a.sunIntensity, 0.14, ms);
+    } else {
+      // Sun rises in the East (azim ~4 deg -> b.sunAzimDeg) with warm dawn peach light
+      const r = (u - 0.35) / 0.65;
+      const rs = r * r * (3 - 2 * r);
+      elevDeg = THREE.MathUtils.lerp(8, b.sunElevDeg, rs);
+      azimDeg = THREE.MathUtils.lerp(4, b.sunAzimDeg, rs);
+      this.sun.color.copy(DAWN_SUN_COLOR).lerp(b.sunColor, rs);
+      sunIntensity = THREE.MathUtils.lerp(0.14, b.sunIntensity, rs);
+    }
+
+    const elev = THREE.MathUtils.degToRad(elevDeg);
+    const azim = THREE.MathUtils.degToRad(azimDeg);
 
     // Sky direction in Y-up: azim 0 = East (-X, screen-right), 90 = South (-Z), 180 = West (+X, screen-left)
     const dist = 60;
@@ -345,8 +379,7 @@ export class TimeOfDayRig {
     this.sun.target.position.set(tx, 0, tz);
     this.sun.target.updateMatrixWorld();
     this.sun.position.set(tx + dx * dist, dy * dist, tz + dz * dist);
-    this.sun.color.copy(a.sunColor).lerp(b.sunColor, u);
-    this.sun.intensity = THREE.MathUtils.lerp(a.sunIntensity, b.sunIntensity, u);
+    this.sun.intensity = sunIntensity;
 
     // Update 3D sun helper gizmo at comfortable viewport scale (22 m radius)
     const gizmoDist = 22;
@@ -367,25 +400,34 @@ export class TimeOfDayRig {
     this.scene.environmentIntensity = THREE.MathUtils.lerp(a.envIntensity, b.envIntensity, u);
 
     this.fog.color.copy(a.fogColor).lerp(b.fogColor, u);
+    if (isDawn) {
+      const dawnGlow = Math.sin(u * Math.PI);
+      this.fog.color.lerp(DAWN_FOG_GLOW, dawnGlow * 0.28);
+      this.hemi.color.lerp(DAWN_FOG_GLOW, dawnGlow * 0.14);
+    }
     this.fog.density = THREE.MathUtils.lerp(a.fogDensity, b.fogDensity, u);
 
     this.renderer.toneMappingExposure = THREE.MathUtils.lerp(a.exposure, b.exposure, u);
     this.bloomPass.strength = THREE.MathUtils.lerp(a.bloomStrength, b.bloomStrength, u);
 
-    const lampI = THREE.MathUtils.lerp(a.lampIntensity, b.lampIntensity, u);
-    const spillI = THREE.MathUtils.lerp(a.spillIntensity, b.spillIntensity, u);
+    let uLamp = u;
+    if (isDawn) {
+      const tl = THREE.MathUtils.clamp((u - 0.22) / 0.56, 0, 1);
+      uLamp = tl * tl * (3 - 2 * tl);
+    }
+    const lampI = THREE.MathUtils.lerp(a.lampIntensity, b.lampIntensity, uLamp);
+    const spillI = THREE.MathUtils.lerp(a.spillIntensity, b.spillIntensity, uLamp);
+    // Keep all PointLights visible = true so Three.js never recompiles shaders on NUM_POINT_LIGHTS changes
     for (const l of this.cornerLamps) {
       l.intensity = lampI;
-      l.visible = lampI > 0.05;
     }
     for (let i = 0; i < this.spillLamps.length; i++) {
       const l = this.spillLamps[i];
       const activeByQuality = this.quality === 'high' || (this.quality === 'medium' && i % 2 === 0);
       l.intensity = activeByQuality ? spillI : 0;
-      l.visible = activeByQuality && spillI > 0.05;
     }
 
-    this.bank.windowGlowUniform.value = THREE.MathUtils.lerp(a.windowGlow, b.windowGlow, u);
+    this.bank.windowGlowUniform.value = THREE.MathUtils.lerp(a.windowGlow, b.windowGlow, uLamp);
   }
 
   resize(width: number, height: number): void {

@@ -453,7 +453,7 @@ export class InputManager {
     return { input: out, anyActive };
   }
 
-  sample(fighters: readonly FighterSim[]): Record<string, FighterInput> {
+  sample(fighters: readonly FighterSim[], localFighterId = 'p1'): Record<string, FighterInput> {
     const result: Record<string, FighterInput> = {};
     for (const f of fighters) {
       result[f.id] = createIdleInput(f.aimYaw);
@@ -470,7 +470,7 @@ export class InputManager {
     this.updateCameraBasis();
     const pads = this.getConnectedPads();
     const nowSec = performance.now() * 0.001;
-    const p1 = fighters.find((f) => f.id === 'p1');
+    const p1 = fighters.find((f) => f.id === localFighterId) ?? fighters.find((f) => f.id === 'p1');
     const p2 = fighters.find((f) => f.id === 'p2');
 
     if (p1) {
@@ -487,6 +487,9 @@ export class InputManager {
         result[p1.id] = g0.input;
       } else {
         result[p1.id] = kbm;
+      }
+      if (p1.id !== 'p1') {
+        result['p1'] = result[p1.id];
       }
     }
 

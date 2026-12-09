@@ -190,7 +190,7 @@ export class LightingPanel {
     this.clockSlider = document.createElement('input');
     this.clockSlider.type = 'range';
     this.clockSlider.min = '0';
-    this.clockSlider.max = '2';
+    this.clockSlider.max = '3';
     this.clockSlider.step = '0.02';
     this.clockSlider.className = 'lp-range';
     this.clockSlider.addEventListener('input', () => {

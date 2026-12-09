@@ -1,0 +1,24 @@
+// Authoritative multiplayer server (Worker + Durable Object) for Snowbrawl Web.
+// Local dev:  npx wrangler dev --port 8788
+// Deploy:     npx wrangler deploy
+{
+  "name": "snowbrawl-mp",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "routes": [
+    { "pattern": "snowbrawl-mp.jorgecereijo.com", "custom_domain": true }
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "ROOMS", "class_name": "SnowbrawlRoom" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SnowbrawlRoom"] }],
+  "observability": {
+    "enabled": true,
+    "traces": { "enabled": true }
+  },
+  "vars": {
+    "ALLOWED_ORIGINS": "https://games.jorgecereijo.com",
+    "ALLOW_LOCAL_ORIGINS": "false"
+  }
+}

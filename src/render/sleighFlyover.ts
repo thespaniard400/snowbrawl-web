@@ -21,7 +21,13 @@ export class SleighFlyover {
   private readonly reins: THREE.Mesh[] = [];
   private santaMixer: THREE.AnimationMixer | null = null;
   private dashAnchor = new THREE.Object3D();
+  private lanternAnchor = new THREE.Object3D();
+  private noseAnchor: THREE.Object3D | null = null;
   private deerAnchors: THREE.Object3D[] = [];
+
+  // Keep PointLights outside `train` with intensity=0 when inactive so NUM_POINT_LIGHTS stays constant
+  private readonly lantern = new THREE.PointLight(0xffc773, 0, 12, 1.5);
+  private readonly noseLight = new THREE.PointLight(0xff1e10, 0, 6, 1.5);
 
   private active = false;
   private flightT = 0;
@@ -39,6 +45,11 @@ export class SleighFlyover {
   private readonly tmpA = new THREE.Vector3();
   private readonly tmpB = new THREE.Vector3();
   private readonly tmpDir = new THREE.Vector3();
+  private readonly tmpCurr = new THREE.Vector3();
+  private readonly tmpNext = new THREE.Vector3();
+  private readonly tmpMid = new THREE.Vector3();
+  private readonly tmpInvMat = new THREE.Matrix4();
+  private readonly tmpQuat = new THREE.Quaternion();
   private readonly upVec = new THREE.Vector3(0, 1, 0);
 
   private constructor() {
@@ -46,6 +57,7 @@ export class SleighFlyover {
     this.train.visible = false;
     this.train.scale.setScalar(this.trainScale);
     this.group.add(this.train);
+    this.group.add(this.lantern, this.noseLight);
   }
 
   static async create(): Promise<SleighFlyover> {
@@ -58,16 +70,23 @@ export class SleighFlyover {
       loader.loadAsync('./assets/characters/reindeer.glb'),
     ]);
 
+    const sharedEmissiveMats = new Map<THREE.Material, THREE.Material>();
     const boostEmissive = (root: THREE.Object3D, intensity = 0.25): void => {
       root.traverse((obj) => {
         if ((obj as THREE.Mesh).isMesh) {
           const m = obj as THREE.Mesh;
           m.castShadow = false;
+          m.frustumCulled = false;
           if (m.material instanceof THREE.MeshStandardMaterial) {
-            const mat = m.material.clone();
-            mat.emissive.setHex(0xffffff);
-            mat.emissiveMap = mat.map;
-            mat.emissiveIntensity = intensity;
+            let mat = sharedEmissiveMats.get(m.material);
+            if (!mat) {
+              const cloned = m.material.clone();
+              cloned.emissive.setHex(0xffffff);
+              cloned.emissiveMap = cloned.map;
+              cloned.emissiveIntensity = intensity;
+              sharedEmissiveMats.set(m.material, cloned);
+              mat = cloned;
+            }
             m.material = mat;
           }
         }
@@ -89,12 +108,8 @@ export class SleighFlyover {
     inst.train.add(sleighRoot);
 
     inst.dashAnchor.position.set(0, 1.0, 1.0);
-    inst.train.add(inst.dashAnchor);
-
-    // Lantern glow on sleigh front
-    const lantern = new THREE.PointLight(0xffc773, 18, 12, 1.5);
-    lantern.position.set(0, 1.7, 1.5);
-    inst.train.add(lantern);
+    inst.lanternAnchor.position.set(0, 1.7, 1.5);
+    inst.train.add(inst.dashAnchor, inst.lanternAnchor);
 
     // Santa sitting & waving on sleigh seat (Train space: forward +Z)
     const santa = SkeletonUtils.clone(santaGltf.scene);
@@ -142,10 +157,11 @@ export class SleighFlyover {
       inst.deerAnchors.push(harness);
 
       const rein = new THREE.Mesh(reinGeom, reinMat);
+      rein.frustumCulled = false;
       inst.train.add(rein);
       inst.reins.push(rein);
 
-      // Rudolph (index 0): glowing red nose attached to head bone + red PointLight
+      // Rudolph (index 0): glowing red nose attached to head bone + decoupled noseLight anchor
       if (i === 0) {
         const headBone = deer.getObjectByName('head') ?? deer;
         const noseMesh = new THREE.Mesh(
@@ -153,10 +169,9 @@ export class SleighFlyover {
           new THREE.MeshBasicMaterial({ color: 0xff2211 })
         );
         noseMesh.position.set(0, -0.06, 0.35);
+        noseMesh.frustumCulled = false;
         headBone.add(noseMesh);
-
-        const noseLight = new THREE.PointLight(0xff1e10, 12, 6, 1.5);
-        noseMesh.add(noseLight);
+        inst.noseAnchor = noseMesh;
       }
 
       inst.deerList.push({
@@ -170,10 +185,28 @@ export class SleighFlyover {
     return inst;
   }
 
+  /** Reveals train inside the camera frustum during boot shader compile/warmup. */
+  setWarmupVisible(visible: boolean): void {
+    if (visible) {
+      this.train.position.set(0, 12, -4.5);
+      this.train.rotation.set(0, 0, 0);
+      this.train.visible = true;
+      this.train.updateMatrixWorld(true);
+    } else {
+      this.train.visible = this.active;
+      if (!this.active) {
+        this.lantern.intensity = 0;
+        this.noseLight.intensity = 0;
+      }
+    }
+  }
+
   triggerTestFlyover(): void {
     this.active = true;
     this.flightT = 0;
     this.train.visible = true;
+    this.lantern.intensity = 18;
+    this.noseLight.intensity = 12;
   }
 
   private evalPath(u: number, out: THREE.Vector3): THREE.Vector3 {
@@ -202,11 +235,13 @@ export class SleighFlyover {
     if (s > 1) {
       this.active = false;
       this.train.visible = false;
+      this.lantern.intensity = 0;
+      this.noseLight.intensity = 0;
       return;
     }
 
-    const pCurr = this.evalPath(s, new THREE.Vector3());
-    const pNext = this.evalPath(Math.min(1, s + 0.01), new THREE.Vector3());
+    const pCurr = this.evalPath(s, this.tmpCurr);
+    const pNext = this.evalPath(Math.min(1, s + 0.01), this.tmpNext);
     this.train.position.copy(pCurr);
     this.train.lookAt(pNext);
     this.train.rotateZ(-0.15 * Math.cos(Math.PI * s)); // gentle bank
@@ -224,7 +259,12 @@ export class SleighFlyover {
     }
 
     this.train.updateMatrixWorld(true);
+    this.lanternAnchor.getWorldPosition(this.lantern.position);
+    this.noseAnchor?.getWorldPosition(this.noseLight.position);
     this.dashAnchor.getWorldPosition(this.tmpB);
+
+    this.tmpInvMat.copy(this.train.matrixWorld).invert();
+    this.train.getWorldQuaternion(this.tmpQuat).invert();
 
     for (let i = 0; i < this.deerAnchors.length; i++) {
       this.deerAnchors[i].getWorldPosition(this.tmpA);
@@ -232,13 +272,11 @@ export class SleighFlyover {
       const len = this.tmpDir.length();
       if (len < 0.01) continue;
       const rein = this.reins[i];
-      const invMat = new THREE.Matrix4().copy(this.train.matrixWorld).invert();
-      const midWorld = this.tmpA.clone().add(this.tmpB).multiplyScalar(0.5);
-      rein.position.copy(midWorld.applyMatrix4(invMat));
+      this.tmpMid.addVectors(this.tmpA, this.tmpB).multiplyScalar(0.5);
+      rein.position.copy(this.tmpMid.applyMatrix4(this.tmpInvMat));
       rein.scale.set(1, len / this.trainScale, 1);
       rein.quaternion.setFromUnitVectors(this.upVec, this.tmpDir.normalize());
-      const trainQuatInv = this.train.getWorldQuaternion(new THREE.Quaternion()).invert();
-      rein.quaternion.premultiply(trainQuatInv);
+      rein.quaternion.premultiply(this.tmpQuat);
     }
   }
 }

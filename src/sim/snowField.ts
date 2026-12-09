@@ -9,6 +9,15 @@ export interface DirtyRect {
   z1: number;
 }
 
+export type SnowEditOp =
+  | ['r']
+  | ['b', number, number, number, number, number?, number?]
+  | ['w', number, number, number, number, number, number, number, number, number];
+
+function round3(v: number): number {
+  return Math.round(v * 1000) / 1000;
+}
+
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
@@ -67,6 +76,46 @@ export class SnowFieldSim {
 
   private dirty: DirtyRect | null = null;
   editSeq = 0;
+  recordJournal = false;
+  readonly journal: SnowEditOp[] = [];
+  private readonly pendingOps: SnowEditOp[] = [];
+
+  private pushOp(op: SnowEditOp): void {
+    if (!this.recordJournal) return;
+    if (this.journal.length >= 4000) {
+      this.journal.shift();
+    }
+    this.journal.push(op);
+    this.pendingOps.push(op);
+  }
+
+  drainPendingOps(): SnowEditOp[] {
+    if (this.pendingOps.length === 0) return [];
+    return this.pendingOps.splice(0, this.pendingOps.length);
+  }
+
+  applyOp(op: SnowEditOp): void {
+    const prev = this.recordJournal;
+    this.recordJournal = false;
+    try {
+      if (op[0] === 'r') {
+        this.resetField();
+      } else if (op[0] === 'b') {
+        this.applyBrush(
+          op[1],
+          op[2],
+          op[3],
+          op[4],
+          op[5] ?? -Number.MAX_VALUE,
+          op[6] ?? -Number.MAX_VALUE
+        );
+      } else if (op[0] === 'w') {
+        this.raiseWall(op[1], op[2], op[3], op[4], op[5], op[6], op[7], op[8], op[9]);
+      }
+    } finally {
+      this.recordJournal = prev;
+    }
+  }
 
   idx(x: number, z: number): number {
     return z * this.side + x;
@@ -129,6 +178,11 @@ export class SnowFieldSim {
     this.heights.fill(0);
     this.editSeq++;
     this.markDirty(0, this.gridN, 0, this.gridN);
+    if (this.recordJournal) {
+      this.journal.length = 0;
+      this.pendingOps.length = 0;
+      this.pushOp(['r']);
+    }
   }
 
   applyBrush(
@@ -178,6 +232,13 @@ export class SnowFieldSim {
 
     this.editSeq++;
     this.markDirty(lx0 - 1, lx1 + 1, lz0 - 1, lz1 + 1);
+    if (this.recordJournal) {
+      if (floorCenter > -1e30 || floorRim > -1e30) {
+        this.pushOp(['b', round3(wx), round3(wz), round3(radius), round3(delta), round3(floorCenter), round3(floorRim)]);
+      } else {
+        this.pushOp(['b', round3(wx), round3(wz), round3(radius), round3(delta)]);
+      }
+    }
   }
 
   /** Pit-safe carve: bottom clamped to maxDepthBelowRim under the lowest ring point outside brush+SmoothPad. */
@@ -247,6 +308,20 @@ export class SnowFieldSim {
 
     this.editSeq++;
     this.markDirty(x0 - this.smoothPad - 1, x1 + this.smoothPad + 1, z0 - this.smoothPad - 1, z1 + this.smoothPad + 1);
+    if (this.recordJournal) {
+      this.pushOp([
+        'w',
+        round3(ax),
+        round3(az),
+        round3(bx),
+        round3(bz),
+        round3(halfThickness),
+        round3(edge),
+        round3(height),
+        round3(step),
+        smoothPasses,
+      ]);
+    }
   }
 
   depositBurst(wx: number, wz: number, ballRadius: number): void {

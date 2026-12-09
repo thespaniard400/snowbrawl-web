@@ -2,10 +2,14 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { ARENA_CAM, TOWN } from './sim/coords';
 import { GameMode, GameWorld } from './sim/gameWorld';
+import { normalizeRoomCode, PUBLIC_ROOM } from './sim/netProtocol';
 import { SnowFieldSim } from './sim/snowField';
 import { SnowMenuWordId } from './sim/snowMenu';
 import { TownCrowdSim } from './sim/townCrowd';
 import { TownTrafficSim } from './sim/townTraffic';
+import { getStoredPlayerName, OnlineClient } from './net/onlineClient';
+import { OnlineModal } from './ui/onlineModal';
+import { LobbyBar } from './ui/lobbyBar';
 import { SnowFieldMesh } from './render/snowFieldMesh';
 import { loadTownMaterials } from './render/townMaterials';
 import { buildTownScene } from './render/townScene';
@@ -136,6 +140,7 @@ async function main(): Promise<void> {
 
   const snowMenuRenderer = new SnowMenuRenderer(world.menu);
   scene.add(snowMenuRenderer.group);
+  scene.add(snowMenuRenderer.lobbyGroup);
 
   const projectileRenderer = new ProjectileRenderer();
   scene.add(projectileRenderer.group);
@@ -159,14 +164,25 @@ async function main(): Promise<void> {
 
   // Dynamic fighter KidRigs map synced whenever roster changes
   const kidRigs = new Map<string, KidRig>();
-  const syncKidRigs = (): void => {
+  const syncKidRigs = (
+    fightersList: readonly (typeof world.fighters)[number][] = world.fighters,
+    playerByFighter?: Map<string, { id: string; name: string; team: 0 | 1 }>,
+    localPlayerId?: string | null
+  ): void => {
     const liveIds = new Set<string>();
-    for (const f of world.fighters) {
+    for (const f of fightersList) {
       liveIds.add(f.id);
-      if (!kidRigs.has(f.id)) {
-        const rig = new KidRig(f.id, f.team, kidTemplate);
+      let rig = kidRigs.get(f.id);
+      if (!rig) {
+        rig = new KidRig(f.id, f.team, kidTemplate);
         scene.add(rig.root);
         kidRigs.set(f.id, rig);
+      }
+      const pInfo = playerByFighter?.get(f.id);
+      if (pInfo) {
+        rig.setNameLabel(pInfo.name, pInfo.team, pInfo.id === localPlayerId);
+      } else {
+        rig.setNameLabel(null, f.team, false);
       }
     }
     for (const [id, rig] of kidRigs) {
@@ -181,11 +197,26 @@ async function main(): Promise<void> {
   const useBloom = params.get('bloom') === '1';
   const tod = new TimeOfDayRig(renderer, scene, camera, bank, useBloom);
   let manualTodOverride = hasManualTodParam;
-  if (!Number.isNaN(initialTod)) {
-    tod.setClock(initialTod);
-  }
 
   runDemoSetup(demoMode, sim, snowMesh);
+
+  // Silent GPU shader compile & texture warmup behind loading screen so TOD switches and Santa's sleigh never freeze
+  setLoading(0.92, 'Warming up shaders…');
+  const prevMenuVis = snowMenuRenderer.group.visible;
+  const prevLobbyVis = snowMenuRenderer.lobbyGroup.visible;
+  sleighFlyover.setWarmupVisible(true);
+  projectileRenderer.setWarmupVisible(true);
+  snowMenuRenderer.group.visible = true;
+  snowMenuRenderer.lobbyGroup.visible = true;
+  tod.setClock(1);
+  renderer.compile(scene, camera);
+  tod.render();
+  sleighFlyover.setWarmupVisible(false);
+  projectileRenderer.setWarmupVisible(false);
+  snowMenuRenderer.group.visible = prevMenuVis;
+  snowMenuRenderer.lobbyGroup.visible = prevLobbyVis;
+  tod.setClock(!Number.isNaN(initialTod) ? initialTod : 0);
+
   if (params.get('sleigh') === '1') {
     sleighFlyover.triggerTestFlyover();
   }
@@ -232,8 +263,13 @@ async function main(): Promise<void> {
     onResize: (w, h) => tod.resize(w, h),
   });
 
+  const online = new OnlineClient();
+  online.bindSnowField(sim);
+
   let currentToolMode: PlayToolMode = bootToolMode;
   const returnToMenu = (): void => {
+    online.disconnect();
+    lobbyBar.sync(false, null, null, 0);
     manualTodOverride = false;
     world.startMode('menu', true);
     snowMesh.decals.clear();
@@ -325,9 +361,14 @@ async function main(): Promise<void> {
     lastWallPos = null;
   });
 
+  let lastTime = performance.now();
   const syncInputEnabled = (): void => {
     inputMgr.enabled =
-      currentToolMode === 'play' && !settingsModal.isOpen() && !howToPlayModal.isOpen() && !contextLost;
+      currentToolMode === 'play' &&
+      !settingsModal.isOpen() &&
+      !howToPlayModal.isOpen() &&
+      !onlineModal.isOpen() &&
+      !contextLost;
     if (!inputMgr.enabled) {
       inputMgr.clearTransientInputs();
     }
@@ -339,6 +380,7 @@ async function main(): Promise<void> {
     gameHud.setToolMode(mode);
   };
   const setCoop = (coop: boolean): void => {
+    if (online.isConnected) return;
     world.setCoopMode(coop);
     inputMgr.coopMode = coop;
     syncKidRigs();
@@ -346,7 +388,9 @@ async function main(): Promise<void> {
   };
   const flushPendingMenuAction = (): void => {
     const action = world.consumePendingMenuAction();
-    if (action === 'HowToPlay') {
+    if (action === 'Versus') {
+      onlineModal.setOpen(true);
+    } else if (action === 'HowToPlay') {
       howToPlayModal.setOpen(true);
     } else if (action === 'Settings') {
       settingsModal.setOpen(true);
@@ -361,6 +405,10 @@ async function main(): Promise<void> {
     syncKidRigs();
   };
   const resetSnowAndDecals = (): void => {
+    if (online.isConnected) {
+      online.requestRematch();
+      return;
+    }
     manualTodOverride = false;
     world.resetAll();
     snowMesh.decals.clear();
@@ -373,9 +421,14 @@ async function main(): Promise<void> {
     onCoopChange: setCoop,
     onSelectMenuWord,
     onReturnToMenu: returnToMenu,
-    onNextRound: () => world.startNextRound(),
+    onNextRound: () => {
+      if (online.isConnected) online.requestRematch();
+      else world.startNextRound();
+    },
     onResetSnow: resetSnowAndDecals,
-    onRevive: () => world.reviveAll(),
+    onRevive: () => {
+      if (!online.isConnected) world.reviveAll();
+    },
     onResetCam: () => mayaCam.resetToArenaCam(),
     onToggleMute: toggleMute,
     onOpenSettings: () => settingsModal.setOpen(true),
@@ -383,6 +436,53 @@ async function main(): Promise<void> {
   gameHud.setToolMode(currentToolMode);
   gameHud.setCoop(initialCoop);
   gameHud.setMuted(settings.muted);
+
+  const lobbyBar = new LobbyBar(hudRoot, {
+    onSwapTeam: (team) => online.setTeam(team),
+    onToggleReady: (ready) => online.setReady(ready),
+    onStartNow: () => online.requestStart(),
+    onLeave: returnToMenu,
+  });
+
+  const startOnlineJoin = (roomCode: string, name: string): void => {
+    manualTodOverride = false;
+    snowMesh.decals.clear();
+    online.connect(roomCode, name);
+  };
+
+  const onlineModal = new OnlineModal(hudRoot, {
+    onOpenChange: () => {
+      sculptDrag = 'none';
+      syncInputEnabled();
+      lastTime = performance.now();
+    },
+    onQuickPlay: (name) => startOnlineJoin(PUBLIC_ROOM, name),
+    onHostPrivate: async (name) => {
+      const code = await online.createPrivateRoom();
+      startOnlineJoin(code, name);
+    },
+    onJoinCode: (code, name) => startOnlineJoin(code, name),
+    onLocalVersus: () => {
+      online.disconnect();
+      manualTodOverride = false;
+      world.startMode('versus', true);
+      snowMesh.decals.clear();
+      snowMesh.sync();
+      syncKidRigs();
+    },
+  });
+
+  online.onStatusChange = () => {
+    if (online.status === 'connected') {
+      onlineModal.setOpen(false);
+    } else if (online.status === 'error') {
+      onlineModal.setOpen(true);
+      onlineModal.setStatus(online.lastError || 'Connection error', true);
+      lobbyBar.sync(false, null, null, 0);
+    } else if (online.status === 'disconnected') {
+      lobbyBar.sync(false, null, null, 0);
+    }
+  };
 
   const lightingPanel = new LightingPanel(hudRoot, tod, [snowMesh.uniforms, town.townSnowUniforms]);
   lightingPanel.setCollapsed(true);
@@ -445,6 +545,13 @@ async function main(): Promise<void> {
       syncKidRigs();
     },
   });
+
+  const paramRoom = normalizeRoomCode(params.get('room'));
+  if (paramRoom) {
+    onlineModal.setOpen(true);
+    onlineModal.setStatus(`Joining room ${paramRoom.toUpperCase()}…`, false);
+    startOnlineJoin(paramRoom, getStoredPlayerName());
+  }
   lightingPanel.onFlySleigh = () => {
     sleighFlyover.triggerTestFlyover();
   };
@@ -465,7 +572,9 @@ async function main(): Promise<void> {
 
     if (e.key === 'Escape') {
       e.preventDefault();
-      if (howToPlayModal.isOpen()) {
+      if (onlineModal.isOpen()) {
+        onlineModal.setOpen(false);
+      } else if (howToPlayModal.isOpen()) {
         howToPlayModal.setOpen(false);
       } else {
         settingsModal.setOpen(!settingsModal.isOpen());
@@ -549,14 +658,89 @@ async function main(): Promise<void> {
     getStats: () => ({
       calls: renderer.info.render.calls,
       triangles: renderer.info.render.triangles,
+      programs: renderer.info.programs?.length ?? 0,
       editSeq: sim.editSeq,
     }),
   };
 
-  let lastTime = performance.now();
+  const dispatchSimEvents = (evs: readonly Parameters<typeof world.events.push>[0][]): void => {
+    for (const ev of evs) {
+      switch (ev.type) {
+        case 'footstep':
+          snowMesh.decals.stampBootPrint(ev.x, ev.z, ev.moveYaw, ev.isLeft);
+          sfx.playAt('Footstep', ev.x, ev.y, ev.z, camera, ev.isLocalHuman ? 0.5 : 0.22, 1.0, 0.1);
+          break;
+        case 'throw':
+          sfx.playAt('Throw', ev.x, ev.y, ev.z, camera, 0.7, 1.0, 0.1);
+          break;
+        case 'pack_scoop':
+          sfx.playAt('Pack', ev.x, ev.y, ev.z, camera, 0.3, 1.05, 0.06);
+          break;
+        case 'pack_pat':
+          sfx.playAt('Pack', ev.x, ev.y, ev.z, camera, 0.24, 0.9, 0.06);
+          break;
+        case 'wall_pulse':
+          sfx.playAt('Pack', ev.x, ev.y, ev.z, camera, 0.4, 0.85, 0.12);
+          break;
+        case 'hit_kid':
+          sfx.playAt('HitKid', ev.x, ev.y, ev.z, camera, 0.9, 1.0, 0.08);
+          break;
+        case 'hit_snow':
+          sfx.playAt('HitSnow', ev.x, ev.y, ev.z, camera, 0.5, 1.0, 0.12);
+          break;
+        case 'car_hit':
+          sfx.playAt('CarHit', ev.x, ev.y, ev.z, camera, 0.75, 1.0, 0.08);
+          break;
+        case 'car_horn':
+          sfx.playAt('CarHorn', ev.x, ev.y, ev.z, camera, 0.4, 1.0, 0.05);
+          break;
+        case 'car_skid':
+          sfx.playAt('CarSkid', ev.x, ev.y, ev.z, camera, 0.6, 1.0, 0.06);
+          break;
+        case 'car_crash':
+          sfx.playAt('CarCrash', ev.x, ev.y, ev.z, camera, 0.85, 1.0, 0.06);
+          break;
+        case 'car_pass':
+          sfx.playAt('CarPass', ev.x, ev.y, ev.z, camera, 0.28, 1.0, 0.06);
+          break;
+        case 'burst':
+          projectileRenderer.spawnBurst(
+            ev.x,
+            ev.y,
+            ev.z,
+            ev.radius,
+            ev.awayX,
+            ev.awayZ,
+            ev.chunks ?? 20,
+            ev.speedScale ?? 1.0,
+            ev.life ?? 0.7
+          );
+          break;
+      }
+    }
+  };
+
+  let prevOnlinePhase: string | null = null;
   let fpsAccum = 0;
   let fpsFrames = 0;
   let lastAutoTod = tod.getClock();
+  const advanceAutoTodForward = (targetTod: number, dt: number, speed: number): void => {
+    const targetWrapped = ((targetTod % 3) + 3) % 3;
+    const forwardDelta = (((targetWrapped - lastAutoTod) % 3) + 3) % 3;
+    if (forwardDelta > 2.95) return;
+    if (forwardDelta <= 0.002) {
+      if (Math.abs(targetWrapped - lastAutoTod) > 0.0001) {
+        lastAutoTod = targetWrapped;
+        tod.setClock(lastAutoTod);
+        lightingPanel.syncFromModel();
+      }
+      return;
+    }
+    const step = dt * speed;
+    lastAutoTod = step >= forwardDelta ? targetWrapped : (((lastAutoTod + step) % 3) + 3) % 3;
+    tod.setClock(lastAutoTod);
+    lightingPanel.syncFromModel();
+  };
   const menuSunDir = new THREE.Vector3();
 
   const tick = (now: number): void => {
@@ -569,123 +753,151 @@ async function main(): Promise<void> {
     const dt = Math.min((now - lastTime) / 1000, 0.05);
     lastTime = now;
 
-    if (!settingsModal.isOpen() && !howToPlayModal.isOpen()) {
-      // 1) Step living town traffic & crowd
+    const isPausedOffline = settingsModal.isOpen() || howToPlayModal.isOpen() || onlineModal.isOpen();
+
+    if (online.isConnected && online.latestSnap) {
+      const snap = online.latestSnap;
+      if (snap.phase !== prevOnlinePhase) {
+        if (snap.phase === 'lobby' || snap.phase === 'playing') {
+          snowMesh.decals.clear();
+        }
+        prevOnlinePhase = snap.phase;
+      }
+
       const emitTownEvent = (ev: Parameters<typeof world.events.push>[0]): void => {
         world.events.push(ev);
       };
       traffic.step(dt, emitTownEvent, crowd.people);
       crowd.step(dt, traffic);
 
-      // 2) Step authoritative arena world (+ check mode changes -> syncKidRigs)
-      const prevMode = world.mode;
-      const inputs = inputMgr.sample(world.fighters);
-      world.step(dt, inputs, [traffic, crowd]);
-      flushPendingMenuAction();
-      if (world.mode !== prevMode) {
-        snowMesh.decals.clear();
-        snowMesh.sync();
-        syncKidRigs();
+      const renderModels = online.syncRenderModels(dt);
+      const localFid = online.localFighterId ?? 'p1';
+      const inputs = inputMgr.sample(renderModels.fighters, localFid);
+      if (inputMgr.enabled) {
+        online.sendInput(inputs[localFid] ?? inputs['p1']);
       }
 
-      // Smooth round TOD transition (Round 1 Day -> Round 2 Evening -> Round 3 Night)
+      traffic.handleHits(renderModels.snowballs, renderModels.boulders, sim, emitTownEvent);
+      crowd.handleHits(renderModels.snowballs, renderModels.boulders, sim, emitTownEvent);
+
+      dispatchSimEvents(world.drainEvents());
+      dispatchSimEvents(online.drainEvents());
+
       if (!manualTodOverride) {
-        const targetTod = world.desiredTodClock;
-        if (Math.abs(targetTod - lastAutoTod) > 0.005) {
-          const step = Math.sign(targetTod - lastAutoTod) * Math.min(Math.abs(targetTod - lastAutoTod), dt * 0.75);
-          lastAutoTod += step;
-          tod.setClock(lastAutoTod);
-          lightingPanel.syncFromModel();
-        }
+        const todSpeed = snap.phase === 'playing' ? 0.22 : 0.48;
+        advanceAutoTodForward(snap.tod, dt, todSpeed);
       } else {
         lastAutoTod = tod.getClock();
       }
 
-      // 3) Dispatch simulation events to decals, VFX, and spatialized SFX
-      for (const ev of world.drainEvents()) {
-        switch (ev.type) {
-          case 'footstep':
-            snowMesh.decals.stampBootPrint(ev.x, ev.z, ev.moveYaw, ev.isLeft);
-            sfx.playAt('Footstep', ev.x, ev.y, ev.z, camera, ev.isLocalHuman ? 0.5 : 0.22, 1.0, 0.1);
-            break;
-          case 'throw':
-            sfx.playAt('Throw', ev.x, ev.y, ev.z, camera, 0.7, 1.0, 0.1);
-            break;
-          case 'pack_scoop':
-            sfx.playAt('Pack', ev.x, ev.y, ev.z, camera, 0.3, 1.05, 0.06);
-            break;
-          case 'pack_pat':
-            sfx.playAt('Pack', ev.x, ev.y, ev.z, camera, 0.24, 0.9, 0.06);
-            break;
-          case 'wall_pulse':
-            sfx.playAt('Pack', ev.x, ev.y, ev.z, camera, 0.4, 0.85, 0.12);
-            break;
-          case 'hit_kid':
-            sfx.playAt('HitKid', ev.x, ev.y, ev.z, camera, 0.9, 1.0, 0.08);
-            break;
-          case 'hit_snow':
-            sfx.playAt('HitSnow', ev.x, ev.y, ev.z, camera, 0.5, 1.0, 0.12);
-            break;
-          case 'car_hit':
-            sfx.playAt('CarHit', ev.x, ev.y, ev.z, camera, 0.75, 1.0, 0.08);
-            break;
-          case 'car_horn':
-            sfx.playAt('CarHorn', ev.x, ev.y, ev.z, camera, 0.4, 1.0, 0.05);
-            break;
-          case 'car_skid':
-            sfx.playAt('CarSkid', ev.x, ev.y, ev.z, camera, 0.6, 1.0, 0.06);
-            break;
-          case 'car_crash':
-            sfx.playAt('CarCrash', ev.x, ev.y, ev.z, camera, 0.85, 1.0, 0.06);
-            break;
-          case 'car_pass':
-            sfx.playAt('CarPass', ev.x, ev.y, ev.z, camera, 0.28, 1.0, 0.06);
-            break;
-          case 'burst':
-            projectileRenderer.spawnBurst(
-              ev.x,
-              ev.y,
-              ev.z,
-              ev.radius,
-              ev.awayX,
-              ev.awayZ,
-              ev.chunks ?? 20,
-              ev.speedScale ?? 1.0,
-              ev.life ?? 0.7
-            );
-            break;
-        }
+      const playerByFighter = new Map<string, { id: string; name: string; team: 0 | 1 }>();
+      for (const p of snap.players) {
+        playerByFighter.set(p.fighterId, p);
       }
-
-      // 4) Sync all renderers & HUD
-      projectileRenderer.sync(world, dt, currentToolMode === 'play');
-      for (const f of world.fighters) {
+      syncKidRigs(renderModels.fighters, playerByFighter, online.localPlayerId);
+      const syncView = {
+        field: sim,
+        fighters: renderModels.fighters,
+        snowballs: renderModels.snowballs,
+        boulders: renderModels.boulders,
+        getFighter: (id: string) => renderModels.fighters.find((f) => f.id === id),
+      };
+      projectileRenderer.sync(syncView, dt, currentToolMode === 'play', localFid, false);
+      for (const f of renderModels.fighters) {
         kidRigs.get(f.id)?.sync(f, dt, projectileRenderer.boulderTransforms);
       }
+
       menuSunDir.copy(tod.sun.position).sub(tod.sun.target.position).normalize();
-      snowMenuRenderer.sync(world.mode === 'menu', world.menu, sim, dt, menuSunDir, snowMesh.uniforms);
+      const me = snap.players.find((p) => p.id === online.localPlayerId);
+      snowMenuRenderer.sync(false, world.menu, sim, dt, menuSunDir, snowMesh.uniforms);
+      snowMenuRenderer.syncOnlineLobby(snap.phase === 'lobby', sim, me?.team ?? 0, menuSunDir, snowMesh.uniforms);
       trafficRenderer.sync(traffic);
       crowdRenderer.sync(crowd, dt);
-      sleighFlyover.sync(dt, world.round, world.roundElapsed, world.matchPhase === 'playing');
+      sleighFlyover.sync(dt, snap.round, snap.roomElapsed, snap.phase === 'playing');
       snowfall.update(dt);
       snowMesh.sync();
-    }
 
-    const p1 = world.getFighter('p1');
-    if (p1) {
-      inputMgr.setTouchContext({
-        inMenu: world.mode === 'menu',
-        hoveredMenu: Boolean(world.menu.hoveredId),
-        rolling: p1.rolling,
-        packing: p1.packing,
-        building: p1.building,
-        ammo: p1.snowballs,
-        muted: sfx.muted,
-        fullscreen: isDocFullscreen(),
-      });
+      const localFighter = renderModels.fighters.find((f) => f.id === localFid);
+      if (localFighter) {
+        inputMgr.setTouchContext({
+          inMenu: false,
+          hoveredMenu: false,
+          rolling: localFighter.rolling,
+          packing: localFighter.packing,
+          building: localFighter.building,
+          ammo: localFighter.snowballs,
+          muted: sfx.muted,
+          fullscreen: isDocFullscreen(),
+        });
+      }
+      lobbyBar.sync(true, snap, online.localPlayerId, online.pingMs);
+      gameHud.syncOnline(snap, tod.getClock(), inputMgr.isTouchActive(), localFid);
+      gameHud.updatePadBadge(inputMgr.getConnectedGamepadCount(), inputMgr.getInputMode(), false);
+    } else {
+      prevOnlinePhase = null;
+      lobbyBar.sync(false, null, null, 0);
+
+      if (!isPausedOffline) {
+        // 1) Step living town traffic & crowd
+        const emitTownEvent = (ev: Parameters<typeof world.events.push>[0]): void => {
+          world.events.push(ev);
+        };
+        traffic.step(dt, emitTownEvent, crowd.people);
+        crowd.step(dt, traffic);
+
+        // 2) Step authoritative arena world (+ check mode changes -> syncKidRigs)
+        const prevMode = world.mode;
+        const inputs = inputMgr.sample(world.fighters);
+        world.step(dt, inputs, [traffic, crowd]);
+        flushPendingMenuAction();
+        if (world.mode !== prevMode) {
+          snowMesh.decals.clear();
+          snowMesh.sync();
+          syncKidRigs();
+        }
+
+        // Smooth forward TOD progression (Day -> Evening -> Night -> Dawn -> Day)
+        if (!manualTodOverride) {
+          const todSpeed = world.matchPhase === 'playing' ? 0.22 : 0.48;
+          advanceAutoTodForward(world.desiredTodClock, dt, todSpeed);
+        } else {
+          lastAutoTod = tod.getClock();
+        }
+
+        // 3) Dispatch simulation events to decals, VFX, and spatialized SFX
+        dispatchSimEvents(world.drainEvents());
+
+        // 4) Sync all renderers & HUD
+        projectileRenderer.sync(world, dt, currentToolMode === 'play');
+        for (const f of world.fighters) {
+          kidRigs.get(f.id)?.sync(f, dt, projectileRenderer.boulderTransforms);
+        }
+        menuSunDir.copy(tod.sun.position).sub(tod.sun.target.position).normalize();
+        snowMenuRenderer.sync(world.mode === 'menu', world.menu, sim, dt, menuSunDir, snowMesh.uniforms);
+        snowMenuRenderer.syncOnlineLobby(false, sim, 0, menuSunDir, snowMesh.uniforms);
+        trafficRenderer.sync(traffic);
+        crowdRenderer.sync(crowd, dt);
+        sleighFlyover.sync(dt, world.round, world.roundElapsed, world.matchPhase === 'playing');
+        snowfall.update(dt);
+        snowMesh.sync();
+      }
+
+      const p1 = world.getFighter('p1');
+      if (p1) {
+        inputMgr.setTouchContext({
+          inMenu: world.mode === 'menu',
+          hoveredMenu: Boolean(world.menu.hoveredId),
+          rolling: p1.rolling,
+          packing: p1.packing,
+          building: p1.building,
+          ammo: p1.snowballs,
+          muted: sfx.muted,
+          fullscreen: isDocFullscreen(),
+        });
+      }
+      gameHud.syncWorld(world, tod.getClock(), inputMgr.isTouchActive());
+      gameHud.updatePadBadge(inputMgr.getConnectedGamepadCount(), inputMgr.getInputMode(), world.coopMode);
     }
-    gameHud.syncWorld(world, tod.getClock(), inputMgr.isTouchActive());
-    gameHud.updatePadBadge(inputMgr.getConnectedGamepadCount(), inputMgr.getInputMode(), world.coopMode);
 
     tod.render();
 

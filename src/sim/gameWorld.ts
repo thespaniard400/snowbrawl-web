@@ -42,9 +42,9 @@ export class GameWorld {
   autoReviveSeconds = 3.5;
 
   private nextEntityId = 1;
-  private pendingMenuAction: 'HowToPlay' | 'Settings' | null = null;
+  private pendingMenuAction: 'Versus' | 'HowToPlay' | 'Settings' | null = null;
 
-  consumePendingMenuAction(): 'HowToPlay' | 'Settings' | null {
+  consumePendingMenuAction(): 'Versus' | 'HowToPlay' | 'Settings' | null {
     const act = this.pendingMenuAction;
     this.pendingMenuAction = null;
     return act;
@@ -57,7 +57,9 @@ export class GameWorld {
 
   get desiredTodClock(): number {
     if (this.mode === 'menu' || this.mode === 'practice') return 0;
-    return Math.min(2, Math.max(0, this.round - 1)); // Round 1 = 0 Day, Round 2 = 1 Evening, Round 3 = 2 Night
+    const base = Math.min(2, Math.max(0, this.round - 1));
+    const progress = Math.min(1, Math.max(0, this.roundElapsed / 75));
+    return base < 2 ? base + progress * 0.82 : 2.0 + progress * 0.32;
   }
 
   get isWarmup(): boolean {
@@ -238,8 +240,7 @@ export class GameWorld {
 
   selectMenuWord(id: SnowMenuWordId): void {
     if (id === 'Story') this.startMode('story', true);
-    else if (id === 'Versus') this.startMode('versus', true);
-    else if (id === 'HowToPlay' || id === 'Settings') {
+    else if (id === 'Versus' || id === 'HowToPlay' || id === 'Settings') {
       this.pendingMenuAction = id;
       this.menu.reset();
     }

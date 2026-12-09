@@ -28,6 +28,17 @@ interface WordVisual {
   glow: number;
 }
 
+interface LobbyDecalSpec {
+  id: string;
+  texFile: string;
+  x: number;
+  z: number;
+  width: number;
+  height: number;
+  depth: number;
+  glow: number;
+}
+
 function createCarvedTextMaterial(
   tex: THREE.Texture,
   wordW: number,
@@ -314,12 +325,54 @@ totalEmissiveRadiance += uGlowColor * uGlow * (0.20 + pomHitDepth) * 0.85;`
  */
 export class SnowMenuRenderer {
   readonly group = new THREE.Group();
+  readonly lobbyGroup = new THREE.Group();
   private readonly visuals: WordVisual[] = [];
+  private readonly lobbyVisuals: Array<{
+    spec: LobbyDecalSpec;
+    geom: THREE.BufferGeometry;
+    uniforms: WordUniforms;
+  }> = [];
   private lastFieldEditSeq = -1;
+  private lastLobbyFieldEditSeq = -1;
 
   constructor(menu: SnowMenuSim) {
     this.group.name = 'SnowStartMenu';
+    this.lobbyGroup.name = 'SnowOnlineLobby';
+    this.lobbyGroup.visible = false;
+    this.group.parent?.add(this.lobbyGroup);
     const texLoader = new THREE.TextureLoader();
+
+    const lobbySpecs: LobbyDecalSpec[] = [
+      { id: 'Line', texFile: 'T_SnowText_Line.webp', x: 0, z: 0, width: 2.1, height: 17.5, depth: 0.34, glow: 0 },
+      { id: 'Red', texFile: 'T_SnowText_Red.webp', x: -5.6, z: 0, width: 4.8, height: 2.4, depth: 0.4, glow: 0.35 },
+      { id: 'Blue', texFile: 'T_SnowText_Blue.webp', x: 5.6, z: 0, width: 4.8, height: 2.4, depth: 0.4, glow: 0.35 },
+    ];
+    for (const ls of lobbySpecs) {
+      const segX = Math.max(8, Math.round((ls.width / ls.height) * 8));
+      const segZ = ls.id === 'Line' ? 16 : 8;
+      const geom = new THREE.PlaneGeometry(ls.width, ls.height, segX, segZ);
+      geom.rotateX(-Math.PI * 0.5);
+      geom.rotateY(Math.PI);
+
+      const tex = texLoader.load(`./assets/ui/snow_text/${ls.texFile}`);
+      tex.flipY = false;
+      tex.colorSpace = THREE.NoColorSpace;
+      tex.anisotropy = 8;
+      tex.wrapS = THREE.ClampToEdgeWrapping;
+      tex.wrapT = THREE.ClampToEdgeWrapping;
+
+      const { mat, uniforms } = createCarvedTextMaterial(tex, ls.width, ls.height, ls.depth);
+      if (ls.id === 'Red') uniforms.uGlowColor.value.setRGB(1.0, 0.32, 0.28);
+      else if (ls.id === 'Blue') uniforms.uGlowColor.value.setRGB(0.28, 0.65, 1.0);
+      uniforms.uGlow.value = ls.glow;
+
+      const mesh = new THREE.Mesh(geom, mat);
+      mesh.position.set(ls.x, 0, ls.z);
+      mesh.receiveShadow = true;
+      mesh.castShadow = false;
+      this.lobbyGroup.add(mesh);
+      this.lobbyVisuals.push({ spec: ls, geom, uniforms });
+    }
 
     for (const w of menu.words) {
       const width = w.height * w.aspect;
@@ -411,6 +464,48 @@ export class SnowMenuRenderer {
       const targetGlow = isHover ? 1 : 0;
       v.glow += (targetGlow - v.glow) * Math.min(1, 10 * dt);
       v.uniforms.uGlow.value = v.glow;
+    }
+  }
+
+  syncOnlineLobby(
+    visible: boolean,
+    field: SnowFieldSim,
+    myTeam: 0 | 1,
+    sunDir?: THREE.Vector3,
+    snowUniforms?: SnowShaderUniforms
+  ): void {
+    this.lobbyGroup.visible = visible;
+    if (!visible) return;
+
+    if (field.editSeq !== this.lastLobbyFieldEditSeq) {
+      for (const lv of this.lobbyVisuals) {
+        const posAttr = lv.geom.getAttribute('position') as THREE.BufferAttribute;
+        for (let i = 0; i < posAttr.count; i++) {
+          const wx = lv.spec.x + posAttr.getX(i);
+          const wz = lv.spec.z + posAttr.getZ(i);
+          posAttr.setY(i, field.sampleHeightBilinear(wx, wz) + 0.015);
+        }
+        posAttr.needsUpdate = true;
+        lv.geom.computeVertexNormals();
+      }
+      this.lastLobbyFieldEditSeq = field.editSeq;
+    }
+
+    for (const lv of this.lobbyVisuals) {
+      if (sunDir) lv.uniforms.uSunDir.value.copy(sunDir);
+      if (snowUniforms) {
+        lv.uniforms.uPillowSize.value = snowUniforms.uPillowSize.value;
+        lv.uniforms.uPillowDepth.value = snowUniforms.uPillowDepth.value;
+        lv.uniforms.uSmallSize.value = snowUniforms.uSmallSize.value;
+        lv.uniforms.uSmallDepth.value = snowUniforms.uSmallDepth.value;
+        lv.uniforms.uSnowColor.value.copy(snowUniforms.uSnowColor.value);
+        lv.uniforms.uHollowTint.value.copy(snowUniforms.uHollowTint.value);
+      }
+      if (lv.spec.id === 'Red') {
+        lv.uniforms.uGlow.value = myTeam === 0 ? 0.85 : 0.15;
+      } else if (lv.spec.id === 'Blue') {
+        lv.uniforms.uGlow.value = myTeam === 1 ? 0.85 : 0.15;
+      }
     }
   }
 }
