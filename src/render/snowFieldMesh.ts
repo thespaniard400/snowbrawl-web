@@ -249,6 +249,7 @@ export class SnowFieldMesh {
   readonly geometry: THREE.BufferGeometry;
   readonly decals: SnowDecalOverlay;
   readonly material: THREE.MeshStandardMaterial;
+  readonly uniforms: SnowShaderUniforms;
 
   private readonly positions: Float32Array;
   private readonly normals: Float32Array;
@@ -372,8 +373,9 @@ export class SnowFieldMesh {
     this.geometry.setIndex(new THREE.BufferAttribute(this.indices, 1));
     this.geometry.computeBoundingSphere();
 
-    const { material } = createSnowFieldMaterial(this.decals.texture, true);
+    const { material, uniforms } = createSnowFieldMaterial(this.decals.texture, true);
     this.material = material;
+    this.uniforms = uniforms;
 
     this.mesh = new THREE.Mesh(this.geometry, this.material);
     this.mesh.name = 'SnowField';

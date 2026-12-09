@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { TOWN } from '../sim/coords';
 import { SeededRng } from '../sim/rng';
 import { getGltfLoader } from './gltfLoader';
-import { createSnowFieldMaterial } from './snowFieldMesh';
+import { createSnowFieldMaterial, SnowShaderUniforms } from './snowFieldMesh';
 import { resolveBuildingSlotMaterial, TownMaterialBank } from './townMaterials';
 
 interface BoxDesc {
@@ -150,6 +150,7 @@ const AWNING_COLORS = [0xcc1a14, 0x1a7333, 0x1f2e73, 0xf2e6cc];
 export interface TownBuildResult {
   group: THREE.Group;
   testKidMixer: THREE.AnimationMixer | null;
+  townSnowUniforms: SnowShaderUniforms;
 }
 
 function createTeamKidMaterial(baseMat: THREE.MeshStandardMaterial, teamColor: THREE.Color): THREE.MeshStandardMaterial {
@@ -198,7 +199,7 @@ export async function buildTownScene(
   group.name = 'Town';
 
   const loader = await getGltfLoader();
-  const { material: townSnowMat } = createSnowFieldMaterial(dummyDecalTex, false);
+  const { material: townSnowMat, uniforms: townSnowUniforms } = createSnowFieldMaterial(dummyDecalTex, false);
 
   // 1) Road Kit (5 world-placed GLBs)
   onProgress?.('Loading Georgetown streets & snow piles…', 0.25);
@@ -533,5 +534,5 @@ export async function buildTownScene(
     console.warn('[town] Test kid/car preview skipped:', err);
   }
 
-  return { group, testKidMixer };
+  return { group, testKidMixer, townSnowUniforms };
 }

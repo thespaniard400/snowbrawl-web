@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { ARENA_CAM, TOWN } from './sim/coords';
 import { SnowFieldSim } from './sim/snowField';
@@ -7,6 +6,8 @@ import { SnowFieldMesh } from './render/snowFieldMesh';
 import { loadTownMaterials } from './render/townMaterials';
 import { buildTownScene } from './render/townScene';
 import { TimeOfDayRig } from './render/timeOfDay';
+import { MayaCameraController } from './render/mayaCamera';
+import { LightingPanel } from './ui/lightingPanel';
 
 function computeResponsiveVerticalFovDeg(aspect: number): number {
   const halfH = Math.tan(THREE.MathUtils.degToRad(ARENA_CAM.hFovDeg * 0.5));
@@ -88,16 +89,7 @@ async function main(): Promise<void> {
     0.5,
     260
   );
-  const resetArenaCamera = (): void => {
-    camera.position.set(ARENA_CAM.x, ARENA_CAM.y, ARENA_CAM.z);
-    camera.lookAt(0, 0, 0);
-  };
-  resetArenaCamera();
-
-  const orbit = new OrbitControls(camera, renderer.domElement);
-  orbit.enabled = false;
-  orbit.enableDamping = true;
-  orbit.target.set(0, 0, 0);
+  const mayaCam = new MayaCameraController(camera, renderer.domElement);
 
   setLoading(0.1, 'Preparing deformable snow field…');
   const sim = new SnowFieldSim();
@@ -140,9 +132,8 @@ async function main(): Promise<void> {
     return planeHit.clone();
   };
 
-  renderer.domElement.addEventListener('contextmenu', (e) => e.preventDefault());
   renderer.domElement.addEventListener('pointerdown', (ev) => {
-    if (orbit.enabled) return;
+    if (mayaCam.isNavigating() || ev.altKey || ev.button === 1) return;
     const p = hitSnow(ev);
     if (!p) return;
     if (ev.button === 2) {
@@ -160,7 +151,7 @@ async function main(): Promise<void> {
   });
 
   renderer.domElement.addEventListener('pointermove', (ev) => {
-    if (orbit.enabled || dragMode === 'none') return;
+    if (mayaCam.isNavigating() || dragMode === 'none') return;
     const p = hitSnow(ev);
     if (!p) return;
 
@@ -188,7 +179,7 @@ async function main(): Promise<void> {
     lastWallPos = null;
   });
 
-  // Minimal HUD
+  // Minimal HUD + Right-hand Sun & Environment Inspector
   const hud = document.getElementById('hud')!;
   hud.innerHTML = `
     <div class="hud-panel">
@@ -197,57 +188,20 @@ async function main(): Promise<void> {
         <span class="hud-stats" id="hud-stats">-- fps</span>
       </div>
       <div class="hud-controls">
-        <b>LMB drag</b> build wall · <b>RMB</b> pit-safe dig<br>
-        <b>Shift+LMB</b> mound · <b>C</b> orbit cam · <b>R</b> reset
+        <b>Sculpt:</b> LMB wall · RMB dig · Shift+LMB mound<br>
+        <b>Maya Nav:</b> Alt+LMB tumble · Alt+MMB pan<br>
+        Alt+RMB/Wheel dolly · <b>F</b> frame · <b>C</b> reset cam
       </div>
       <div class="hud-row">
-        <button class="hud-btn" data-tod="0">1 Day</button>
-        <button class="hud-btn" data-tod="1">2 Evening</button>
-        <button class="hud-btn" data-tod="2">3 Night</button>
-        <button class="hud-btn" id="btn-cam">Cam: Arena</button>
-        <button class="hud-btn" id="btn-reset">Reset Snow</button>
-      </div>
-      <div class="hud-row" style="margin-top: 8px; align-items: center;">
-        <span style="font-size: 11px; color: #94a3b8;">Sun</span>
-        <input id="tod-slider" type="range" min="0" max="2" step="0.02" value="0" style="flex: 1; accent-color: #e8a25c; cursor: pointer;" />
+        <button class="hud-btn" id="btn-cam">Reset Cam (C)</button>
+        <button class="hud-btn" id="btn-reset">Reset Snow (R)</button>
       </div>
     </div>
   `;
 
-  const todSlider = document.getElementById('tod-slider') as HTMLInputElement | null;
-  const syncButtons = (): void => {
-    const t = tod.getClock();
-    const cur = Math.round(t);
-    hud.querySelectorAll<HTMLButtonElement>('[data-tod]').forEach((btn) => {
-      btn.classList.toggle('active', Number(btn.dataset.tod) === cur);
-    });
-    if (todSlider) todSlider.value = t.toFixed(2);
-    const camBtn = document.getElementById('btn-cam');
-    if (camBtn) {
-      camBtn.textContent = orbit.enabled ? 'Cam: Orbit' : 'Cam: Arena';
-      camBtn.classList.toggle('active', orbit.enabled);
-    }
-  };
-  syncButtons();
+  const lightingPanel = new LightingPanel(hud, tod, [snowMesh.uniforms, town.townSnowUniforms]);
 
-  todSlider?.addEventListener('input', () => {
-    tod.setClock(Number(todSlider.value));
-    syncButtons();
-  });
-
-  hud.querySelectorAll<HTMLButtonElement>('[data-tod]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      tod.setClock(Number(btn.dataset.tod));
-      syncButtons();
-    });
-  });
-
-  const toggleCam = (): void => {
-    orbit.enabled = !orbit.enabled;
-    if (!orbit.enabled) resetArenaCamera();
-    syncButtons();
-  };
-  document.getElementById('btn-cam')?.addEventListener('click', toggleCam);
+  document.getElementById('btn-cam')?.addEventListener('click', () => mayaCam.resetToArenaCam());
   document.getElementById('btn-reset')?.addEventListener('click', () => {
     sim.resetField();
     snowMesh.decals.clear();
@@ -255,17 +209,24 @@ async function main(): Promise<void> {
   });
 
   window.addEventListener('keydown', (e) => {
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+
     if (e.key === '1') {
       tod.setClock(0);
-      syncButtons();
+      lightingPanel.syncFromModel();
     } else if (e.key === '2') {
       tod.setClock(1);
-      syncButtons();
+      lightingPanel.syncFromModel();
     } else if (e.key === '3') {
       tod.setClock(2);
-      syncButtons();
+      lightingPanel.syncFromModel();
     } else if (e.key === 'c' || e.key === 'C') {
-      toggleCam();
+      mayaCam.resetToArenaCam();
+    } else if (e.key === 'f' || e.key === 'F') {
+      mayaCam.frameCenter();
+    } else if (e.key === 'l' || e.key === 'L') {
+      lightingPanel.setCollapsed(!lightingPanel.isCollapsed());
     } else if (e.key === 'r' || e.key === 'R') {
       sim.resetField();
       snowMesh.decals.clear();
@@ -289,9 +250,11 @@ async function main(): Promise<void> {
     snowMesh,
     tod,
     camera,
+    mayaCam,
+    lightingPanel,
     setTod: (t: number) => {
       tod.setClock(t);
-      syncButtons();
+      lightingPanel.syncFromModel();
     },
     getStats: () => ({
       calls: renderer.info.render.calls,
@@ -312,7 +275,6 @@ async function main(): Promise<void> {
 
     snowMesh.sync();
     town.testKidMixer?.update(dt);
-    if (orbit.enabled) orbit.update();
 
     tod.render();
 
