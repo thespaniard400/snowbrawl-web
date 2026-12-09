@@ -1,0 +1,82 @@
+[
+  {
+    "name": "proc_row_west_v",
+    "glb": "Z:/Snowbrawl/Art/Buildings/procedural/ue/row_west_v.glb",
+    "tris": 59063,
+    "row": true,
+    "size_m": [
+      26.958,
+      14.852,
+      9.088
+    ],
+    "footprint_m": [
+      25.6,
+      7.5
+    ],
+    "min_y": 0
+  },
+  {
+    "name": "proc_row_east_v",
+    "glb": "Z:/Snowbrawl/Art/Buildings/procedural/ue/row_east_v.glb",
+    "tris": 41259,
+    "row": true,
+    "size_m": [
+      26.96,
+      11.502,
+      9.09
+    ],
+    "footprint_m": [
+      25.6,
+      7.5
+    ],
+    "min_y": 0
+  },
+  {
+    "name": "proc_row_north_v",
+    "glb": "Z:/Snowbrawl/Art/Buildings/procedural/ue/row_north_v.glb",
+    "tris": 39644,
+    "row": true,
+    "size_m": [
+      26.14,
+      10.338,
+      8.479
+    ],
+    "footprint_m": [
+      25.6,
+      7
+    ],
+    "min_y": 0
+  },
+  {
+    "name": "proc_row_ncorner_v",
+    "glb": "Z:/Snowbrawl/Art/Buildings/procedural/ue/row_ncorner_v.glb",
+    "tris": 59644,
+    "row": true,
+    "size_m": [
+      40.14,
+      16.135,
+      7.59
+    ],
+    "footprint_m": [
+      38.78,
+      6
+    ],
+    "min_y": 0
+  },
+  {
+    "name": "proc_row_nwcorner_v",
+    "glb": "Z:/Snowbrawl/Art/Buildings/procedural/ue/row_nwcorner_v.glb",
+    "tris": 75986,
+    "row": true,
+    "size_m": [
+      40.96,
+      12.595,
+      7.59
+    ],
+    "footprint_m": [
+      38.78,
+      6
+    ],
+    "min_y": 0
+  }
+]

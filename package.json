@@ -1,0 +1,25 @@
+{
+  "name": "snowbrawl-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "assets:build": "node scripts/build_assets.mjs"
+  },
+  "dependencies": {
+    "three": "^0.174.0"
+  },
+  "devDependencies": {
+    "@gltf-transform/core": "^4.1.0",
+    "@gltf-transform/extensions": "^4.1.0",
+    "@gltf-transform/functions": "^4.1.0",
+    "@types/three": "^0.174.0",
+    "meshoptimizer": "^0.22.0",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0"
+  }
+}
