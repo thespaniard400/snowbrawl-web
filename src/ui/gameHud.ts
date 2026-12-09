@@ -1,3 +1,4 @@
+import { ActiveInputMode } from '../input/inputManager';
 import { FighterSim } from '../sim/fighter';
 import { GameWorld } from '../sim/gameWorld';
 import { SnowMenuWordId } from '../sim/snowMenu';
@@ -55,6 +56,9 @@ export class GameHud {
 
   private readonly p1Els: PlayerCardEls;
   private readonly p2Els: PlayerCardEls;
+  private readonly showDebugCards =
+    Boolean((import.meta as ImportMeta & { env?: { DEV?: boolean } }).env?.DEV) ||
+    (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('debug') === '1');
   private controlsHidden = false;
 
   constructor(hudRoot: HTMLElement, cb: GameHudCallbacks) {
@@ -143,6 +147,10 @@ export class GameHud {
     // Bottom player cards
     this.cardsWrap = document.createElement('div');
     this.cardsWrap.id = 'player-hud';
+    if (!this.showDebugCards) {
+      this.cardsWrap.style.display = 'none';
+      this.menuBarEl.classList.add('no-debug-cards');
+    }
     hudRoot.appendChild(this.cardsWrap);
     this.p1Els = createPlayerCard(this.cardsWrap, 'P1 · Red', 'red');
     this.p2Els = createPlayerCard(this.cardsWrap, 'Blue', 'blue');
@@ -226,26 +234,35 @@ export class GameHud {
     this.statsEl.textContent = `${fps} fps · ${drawCalls} draws`;
   }
 
-  updatePadBadge(padCount: number, p1UsesPad: boolean, coop: boolean): void {
-    if (padCount === 0) {
-      this.padBadgeEl.textContent = coop ? '2P Co-op: connect a Gamepad for P2' : 'Input: Keyboard + Mouse (Pad ready)';
-    } else if (coop) {
-      this.padBadgeEl.textContent =
-        padCount >= 2 ? '2P Co-op: Pad 1 -> P1, Pad 2 -> P2' : '2P Co-op: KBM -> P1, Pad 1 -> P2';
+  updatePadBadge(padCount: number, inputMode: ActiveInputMode, coop: boolean): void {
+    if (coop) {
+      if (padCount === 0) {
+        this.padBadgeEl.textContent = '2P Co-op: connect a Gamepad for P2';
+      } else {
+        this.padBadgeEl.textContent =
+          padCount >= 2 ? '2P Co-op: Pad 1 -> P1, Pad 2 -> P2' : '2P Co-op: P1 + Pad 1 -> P2';
+      }
+      return;
+    }
+    if (inputMode === 'touch') {
+      this.padBadgeEl.textContent = 'Input: Touch (Phone / Tablet)';
+    } else if (inputMode === 'gamepad' && padCount > 0) {
+      this.padBadgeEl.textContent = `Input: Gamepad (${padCount} connected)`;
+    } else if (padCount > 0) {
+      this.padBadgeEl.textContent = `Input: KBM (${padCount} pad connected)`;
     } else {
-      this.padBadgeEl.textContent = p1UsesPad
-        ? `Input: Gamepad (${padCount} connected)`
-        : `Input: KBM (${padCount} pad connected)`;
+      this.padBadgeEl.textContent = 'Input: Keyboard + Mouse (Touch & Pad ready)';
     }
   }
 
-  syncWorld(world: GameWorld, todClock: number): void {
+  syncWorld(world: GameWorld, todClock: number, isTouch = false): void {
     const isMatch = world.mode === 'story' || world.mode === 'versus';
     this.scoreboardEl.style.display = isMatch ? 'flex' : 'none';
     this.menuBarEl.style.display = world.mode === 'menu' ? 'flex' : 'none';
 
     if (world.mode === 'menu') {
       const hov = world.menu.hoveredId;
+      const actionHint = isTouch ? 'tap <b>THROW</b>' : 'press <b>THROW (Left Click / RT)</b>';
       if (hov) {
         const label =
           hov === 'HowToPlay'
@@ -253,10 +270,10 @@ export class GameHud {
             : hov === 'Settings'
               ? 'SETTINGS'
               : hov.toUpperCase();
-        this.menuPromptEl.innerHTML = `Standing on <b>${label}</b> — press <b>THROW (Left Click / RT)</b> to select!`;
+        this.menuPromptEl.innerHTML = `Standing on <b>${label}</b> — ${actionHint} to select!`;
       } else {
         this.menuPromptEl.innerHTML =
-          `Walk onto <b>STORY</b>, <b>VERSUS</b>, <b>HOW TO PLAY</b>, or <b>SETTINGS</b> and press <b>THROW (Left Click / RT)</b> to select`;
+          `Walk onto <b>STORY</b>, <b>VERSUS</b>, <b>HOW TO PLAY</b>, or <b>SETTINGS</b> and ${actionHint} to select`;
       }
     }
 
@@ -298,7 +315,12 @@ export class GameHud {
       this.bannerEl.style.display = 'none';
     }
 
-    // Bottom cards: P1 always; second card = P2 (or Story P2 r2 / Blue lead b1)
+    // Bottom debug player cards (hidden on production builds unless ?debug=1, and hidden on touch devices)
+    if (!this.showDebugCards || isTouch) {
+      this.cardsWrap.style.display = 'none';
+      return;
+    }
+    this.cardsWrap.style.display = 'flex';
     const p1 = world.getFighter('p1');
     const second =
       world.mode === 'story'

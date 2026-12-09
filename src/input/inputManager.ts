@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import { createIdleInput, FighterInput, FighterSim } from '../sim/fighter';
 import { MayaCameraController } from '../render/mayaCamera';
+import { TouchContext, TouchControls, TouchSample, TouchTopCallbacks } from './touchControls';
+
+export type ActiveInputMode = 'kbm' | 'gamepad' | 'touch';
 
 function applyDeadZone(x: number, y: number, dz: number): [number, number] {
   const mag = Math.hypot(x, y);
@@ -9,14 +12,33 @@ function applyDeadZone(x: number, y: number, dz: number): [number, number] {
   return [(x / mag) * scaled, (y / mag) * scaled];
 }
 
+function isTypingTarget(el: EventTarget | null): boolean {
+  if (!(el instanceof Element)) return false;
+  const tag = el.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || (el instanceof HTMLElement && el.isContentEditable);
+}
+
+function isInteractiveUiTarget(el: EventTarget | null): boolean {
+  if (!(el instanceof Element) || typeof el.closest !== 'function') return false;
+  return Boolean(
+    el.closest('input, textarea, button, a, select, .settings-card, .lp-panel, .hud-panel, #menu-bar')
+  );
+}
+
+function isScrollableUiTarget(el: EventTarget | null): boolean {
+  if (!(el instanceof Element) || typeof el.closest !== 'function') return false;
+  return Boolean(el.closest('.settings-card, .lp-panel, input, textarea, select'));
+}
+
 /**
- * Unifies Keyboard + Mouse and HTML5 Gamepad (twin-stick) inputs for 1P and 2P Couch Co-op.
- * Coexists with MayaCameraController (Alt+Mouse / MMB) and HUD/Lighting panel interactions.
+ * Unifies Keyboard + Mouse, HTML5 Gamepad (twin-stick), and Multi-Touch virtual controls
+ * for 1P and 2P Couch Co-op, plus macOS/iOS/iPadOS Safari gesture & zoom blocking.
  */
 export class InputManager {
   private readonly camera: THREE.PerspectiveCamera;
   private readonly domElement: HTMLElement;
   private readonly mayaCam: MayaCameraController;
+  private readonly touchControls: TouchControls;
 
   enabled = true;
   coopMode = false;
@@ -27,6 +49,14 @@ export class InputManager {
   private hasMousePos = false;
   private lmbDown = false;
   private rmbDown = false;
+
+  private touchAimClientX = 0;
+  private touchAimClientY = 0;
+  private lastCanvasTouchAimAt = -10;
+  private lastTouchEventAt = -10;
+  private lastTouchEndAt = 0;
+
+  private inputMode: ActiveInputMode = 'kbm';
   private p1GamepadMode = false;
   private p1LastAimStickTime = -10;
   private p2LastAimStickTime = -10;
@@ -41,11 +71,46 @@ export class InputManager {
 
   onFirstInteraction?: () => void;
 
-  constructor(camera: THREE.PerspectiveCamera, domElement: HTMLElement, mayaCam: MayaCameraController) {
+  constructor(
+    camera: THREE.PerspectiveCamera,
+    domElement: HTMLElement,
+    mayaCam: MayaCameraController,
+    hudRoot: HTMLElement,
+    touchCb: TouchTopCallbacks
+  ) {
     this.camera = camera;
     this.domElement = domElement;
     this.mayaCam = mayaCam;
+    this.touchControls = new TouchControls(hudRoot, {
+      ...touchCb,
+      onFirstInteraction: () => {
+        touchCb.onFirstInteraction?.();
+        this.onFirstInteraction?.();
+      },
+    });
+    if (this.touchControls.isActive()) {
+      this.inputMode = 'touch';
+    }
     this.bindEvents();
+  }
+
+  getInputMode(): ActiveInputMode {
+    return this.inputMode;
+  }
+
+  isTouchActive(): boolean {
+    return this.touchControls.isActive();
+  }
+
+  setTouchContext(ctx: TouchContext): void {
+    this.touchControls.setContext(ctx);
+  }
+
+  clearTransientInputs(): void {
+    this.keys.clear();
+    this.lmbDown = false;
+    this.rmbDown = false;
+    this.touchControls.clearInput();
   }
 
   getConnectedGamepadCount(): number {
@@ -59,7 +124,7 @@ export class InputManager {
   }
 
   isGamepadActiveForP1(): boolean {
-    return this.p1GamepadMode;
+    return this.inputMode === 'gamepad' || this.p1GamepadMode;
   }
 
   private getConnectedPads(): Gamepad[] {
@@ -79,9 +144,19 @@ export class InputManager {
     };
 
     window.addEventListener('keydown', (e) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (isTypingTarget(e.target)) return;
+      if ((e.metaKey || e.ctrlKey) && (e.key === '+' || e.key === '=' || e.key === '-')) {
+        e.preventDefault();
+        return;
+      }
+      if (e.code === 'Space' || e.code.startsWith('Arrow') || e.code === 'PageUp' || e.code === 'PageDown') {
+        e.preventDefault();
+      }
       this.keys.add(e.code);
+      if (e.key !== 'Alt' && e.key !== 'Control' && e.key !== 'Meta') {
+        this.inputMode = 'kbm';
+        this.p1GamepadMode = false;
+      }
       notifyInteract();
     });
 
@@ -90,16 +165,27 @@ export class InputManager {
     });
 
     window.addEventListener('blur', () => {
-      this.keys.clear();
-      this.lmbDown = false;
-      this.rmbDown = false;
+      this.clearTransientInputs();
     });
 
     this.domElement.addEventListener('pointermove', (e) => {
+      if (e.pointerType === 'touch') {
+        this.touchControls.activate();
+        this.inputMode = 'touch';
+        this.p1GamepadMode = false;
+        this.touchAimClientX = e.clientX;
+        this.touchAimClientY = e.clientY;
+        const nowSec = performance.now() * 0.001;
+        this.lastCanvasTouchAimAt = nowSec;
+        this.lastTouchEventAt = nowSec;
+        return;
+      }
+
       this.mouseClientX = e.clientX;
       this.mouseClientY = e.clientY;
       this.hasMousePos = true;
       if (Math.abs(e.movementX) + Math.abs(e.movementY) > 1) {
+        this.inputMode = 'kbm';
         this.p1GamepadMode = false;
       }
       if (e.pointerType === 'mouse' && (this.lmbDown || this.rmbDown) && !this.mayaCam.isNavigating() && !e.altKey) {
@@ -108,7 +194,25 @@ export class InputManager {
       }
     });
 
+    this.domElement.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'touch') {
+        notifyInteract();
+        this.touchControls.activate();
+        this.inputMode = 'touch';
+        this.p1GamepadMode = false;
+        const nowSec = performance.now() * 0.001;
+        this.lastTouchEventAt = nowSec;
+        if (this.enabled && e.target === this.domElement) {
+          this.touchAimClientX = e.clientX;
+          this.touchAimClientY = e.clientY;
+          this.lastCanvasTouchAimAt = nowSec;
+        }
+      }
+    });
+
     this.domElement.addEventListener('mousedown', (e) => {
+      // Suppress synthetic iOS Safari compatibility mousedown emitted right after touch
+      if (performance.now() * 0.001 - this.lastTouchEventAt < 0.7) return;
       notifyInteract();
       if (e.button === 2) e.preventDefault();
       if (!this.enabled || e.target !== this.domElement) return;
@@ -116,17 +220,20 @@ export class InputManager {
       this.mouseClientX = e.clientX;
       this.mouseClientY = e.clientY;
       this.hasMousePos = true;
+      this.inputMode = 'kbm';
       this.p1GamepadMode = false;
       if (e.button === 0) this.lmbDown = true;
       if (e.button === 2) this.rmbDown = true;
     });
 
     window.addEventListener('mousedown', (e) => {
+      if (performance.now() * 0.001 - this.lastTouchEventAt < 0.7) return;
       notifyInteract();
       if (e.button === 0 && this.rmbDown && this.enabled && !this.mayaCam.isNavigating() && !e.altKey) {
         this.mouseClientX = e.clientX;
         this.mouseClientY = e.clientY;
         this.hasMousePos = true;
+        this.inputMode = 'kbm';
         this.p1GamepadMode = false;
         this.lmbDown = true;
       }
@@ -135,6 +242,72 @@ export class InputManager {
     window.addEventListener('mouseup', (e) => {
       if (e.button === 0) this.lmbDown = false;
       if (e.button === 2) this.rmbDown = false;
+    });
+
+    // Global Safari / macOS trackpad / iPadOS pinch-zoom & double-tap zoom locks (ported from WizardPlatformer)
+    window.addEventListener(
+      'wheel',
+      (e) => {
+        if (e.ctrlKey || !isScrollableUiTarget(e.target)) {
+          e.preventDefault();
+        }
+      },
+      { passive: false }
+    );
+
+    const preventGesture = (e: Event): void => e.preventDefault();
+    window.addEventListener('gesturestart', preventGesture, { passive: false });
+    window.addEventListener('gesturechange', preventGesture, { passive: false });
+    window.addEventListener('gestureend', preventGesture, { passive: false });
+
+    document.addEventListener(
+      'touchstart',
+      (e) => {
+        this.lastTouchEventAt = performance.now() * 0.001;
+        if (e.touches && e.touches.length >= 2) {
+          e.preventDefault();
+        }
+      },
+      { passive: false }
+    );
+
+    document.addEventListener(
+      'touchmove',
+      (e) => {
+        if (isScrollableUiTarget(e.target) || isTypingTarget(e.target)) return;
+        e.preventDefault();
+      },
+      { passive: false }
+    );
+
+    document.addEventListener(
+      'touchend',
+      (e) => {
+        const now = performance.now();
+        this.lastTouchEventAt = now * 0.001;
+        const isRapidTap = now - this.lastTouchEndAt < 380;
+        this.lastTouchEndAt = now;
+        if (!isTypingTarget(e.target) && (isRapidTap || !isInteractiveUiTarget(e.target))) {
+          e.preventDefault();
+        }
+      },
+      { passive: false }
+    );
+
+    document.addEventListener(
+      'dblclick',
+      (e) => {
+        if (!isTypingTarget(e.target)) {
+          e.preventDefault();
+        }
+      },
+      { passive: false }
+    );
+
+    document.addEventListener('contextmenu', (e) => {
+      if (!isTypingTarget(e.target)) {
+        e.preventDefault();
+      }
     });
   }
 
@@ -148,6 +321,23 @@ export class InputManager {
     }
     // Screen right = camFwd x up
     this.camRight.crossVectors(this.camFwd, this.up).normalize();
+  }
+
+  private raycastClientToAimYaw(clientX: number, clientY: number, fighter: FighterSim): number | null {
+    const rect = this.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    this.ndc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(this.ndc, this.camera);
+    this.aimPlane.constant = -fighter.y;
+    if (this.raycaster.ray.intersectPlane(this.aimPlane, this.aimHit)) {
+      const dx = this.aimHit.x - fighter.x;
+      const dz = this.aimHit.z - fighter.z;
+      if (dx * dx + dz * dz > 0.09) {
+        return Math.atan2(dx, dz);
+      }
+    }
+    return null;
   }
 
   private sampleKeyboardMouse(fighter: FighterSim): FighterInput {
@@ -169,19 +359,43 @@ export class InputManager {
     out.buildHeld = this.keys.has('KeyE');
 
     if (this.hasMousePos) {
-      const rect = this.domElement.getBoundingClientRect();
-      this.ndc.x = ((this.mouseClientX - rect.left) / rect.width) * 2 - 1;
-      this.ndc.y = -((this.mouseClientY - rect.top) / rect.height) * 2 + 1;
-      this.raycaster.setFromCamera(this.ndc, this.camera);
-      this.aimPlane.constant = -fighter.y;
-      if (this.raycaster.ray.intersectPlane(this.aimPlane, this.aimHit)) {
-        const dx = this.aimHit.x - fighter.x;
-        const dz = this.aimHit.z - fighter.z;
-        if (dx * dx + dz * dz > 0.09) {
-          out.aimYaw = Math.atan2(dx, dz);
-          out.hasAim = true;
-        }
+      const yaw = this.raycastClientToAimYaw(this.mouseClientX, this.mouseClientY, fighter);
+      if (yaw !== null) {
+        out.aimYaw = yaw;
+        out.hasAim = true;
       }
+    }
+
+    return out;
+  }
+
+  private sampleTouch(fighter: FighterSim, touch: TouchSample, nowSec: number): FighterInput {
+    const out = createIdleInput(fighter.aimYaw);
+    out.moveX = this.camFwd.x * touch.forward + this.camRight.x * touch.right;
+    out.moveZ = this.camFwd.z * touch.forward + this.camRight.z * touch.right;
+    out.turnInput = touch.right;
+    out.jumpPressed = touch.jumpPressed || touch.jumpHeld;
+    out.throwHeld = touch.throwHeld;
+    out.rollHeld = touch.rollHeld;
+    out.packHeld = touch.packHeld;
+    out.buildHeld = touch.buildHeld;
+
+    if (touch.hasAimDrag) {
+      const ax = this.camFwd.x * touch.aimForward + this.camRight.x * touch.aimRight;
+      const az = this.camFwd.z * touch.aimForward + this.camRight.z * touch.aimRight;
+      if (ax * ax + az * az > 1e-4) {
+        out.aimYaw = Math.atan2(ax, az);
+        out.hasAim = true;
+      }
+    } else if (nowSec - this.lastCanvasTouchAimAt < 0.8) {
+      const yaw = this.raycastClientToAimYaw(this.touchAimClientX, this.touchAimClientY, fighter);
+      if (yaw !== null) {
+        out.aimYaw = yaw;
+        out.hasAim = true;
+      }
+    } else if (Math.hypot(touch.forward, touch.right) > 0.25) {
+      out.aimYaw = Math.atan2(out.moveX, out.moveZ);
+      out.hasAim = true;
     }
 
     return out;
@@ -244,6 +458,13 @@ export class InputManager {
     for (const f of fighters) {
       result[f.id] = createIdleInput(f.aimYaw);
     }
+
+    const touch = this.touchControls.sample();
+    if (touch.anyActivity) {
+      this.inputMode = 'touch';
+      this.p1GamepadMode = false;
+    }
+
     if (!this.enabled) return result;
 
     this.updateCameraBasis();
@@ -252,39 +473,27 @@ export class InputManager {
     const p1 = fighters.find((f) => f.id === 'p1');
     const p2 = fighters.find((f) => f.id === 'p2');
 
-    if (!this.coopMode) {
-      // 1P mode: KBM or Gamepad 0 for P1
-      if (p1) {
-        const kbm = this.sampleKeyboardMouse(p1);
-        if (pads.length >= 1) {
-          const g0 = this.sampleGamepad(pads[0], p1, nowSec, true);
-          if (g0.anyActive) this.p1GamepadMode = true;
-          result[p1.id] = this.p1GamepadMode ? g0.input : kbm;
-        } else {
-          result[p1.id] = kbm;
-        }
+    if (p1) {
+      const kbm = this.sampleKeyboardMouse(p1);
+      const g0 = pads.length >= 1 ? this.sampleGamepad(pads[0], p1, nowSec, true) : null;
+      if (g0?.anyActive) {
+        this.inputMode = 'gamepad';
+        this.p1GamepadMode = true;
       }
-      return result;
+
+      if (this.inputMode === 'touch') {
+        result[p1.id] = this.sampleTouch(p1, touch, nowSec);
+      } else if (this.inputMode === 'gamepad' && g0) {
+        result[p1.id] = g0.input;
+      } else {
+        result[p1.id] = kbm;
+      }
     }
 
-    // 2P Couch Co-op mode:
-    // - 2+ pads: Pad 0 -> P1 (or KBM), Pad 1 -> P2
-    // - 0-1 pads: KBM -> P1, Pad 0 -> P2
-    if (pads.length >= 2) {
-      if (p1) {
-        const kbm = this.sampleKeyboardMouse(p1);
-        const g0 = this.sampleGamepad(pads[0], p1, nowSec, true);
-        if (g0.anyActive) this.p1GamepadMode = true;
-        result[p1.id] = this.p1GamepadMode ? g0.input : kbm;
-      }
-      if (p2) {
+    if (this.coopMode && p2) {
+      if (pads.length >= 2) {
         result[p2.id] = this.sampleGamepad(pads[1], p2, nowSec, false).input;
-      }
-    } else {
-      if (p1) {
-        result[p1.id] = this.sampleKeyboardMouse(p1);
-      }
-      if (p2 && pads.length === 1) {
+      } else if (pads.length === 1) {
         result[p2.id] = this.sampleGamepad(pads[0], p2, nowSec, false).input;
       }
     }

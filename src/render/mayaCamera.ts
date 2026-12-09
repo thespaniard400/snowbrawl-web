@@ -89,6 +89,7 @@ export class MayaCameraController {
     this.domElement.addEventListener('contextmenu', (e) => e.preventDefault());
 
     this.domElement.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'touch') return;
       this.altDown = e.altKey;
       let nextMode: 'none' | 'tumble' | 'pan' | 'dolly' = 'none';
       if (e.button === 1) {

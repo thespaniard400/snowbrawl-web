@@ -86,6 +86,7 @@ export class LightingPanel {
 
   setCollapsed(next: boolean): void {
     this.collapsed = next;
+    this.root.classList.toggle('collapsed', next);
     this.bodyEl.style.display = next ? 'none' : 'flex';
     this.collapseBtn.textContent = next ? 'Show (L)' : 'Hide (L)';
   }

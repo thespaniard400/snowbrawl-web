@@ -1,4 +1,5 @@
 import { GraphicsQuality } from '../render/timeOfDay';
+import { supportsFullscreen } from '../input/touchControls';
 
 export interface PersistedSettings {
   masterVolume: number;
@@ -18,15 +19,27 @@ export const DEFAULT_SETTINGS: PersistedSettings = {
   snowfall: true,
 };
 
+function defaultQualityForDevice(): GraphicsQuality {
+  if (typeof window !== 'undefined') {
+    const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+    const minDim = Math.min(window.innerWidth || 999, window.innerHeight || 999);
+    if ((coarse || navigator.maxTouchPoints > 0) && minDim <= 500) {
+      return 'medium';
+    }
+  }
+  return 'high';
+}
+
 export function loadSettings(): PersistedSettings {
+  const fallbackQuality = defaultQualityForDevice();
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_SETTINGS };
+    if (!raw) return { ...DEFAULT_SETTINGS, quality: fallbackQuality };
     const parsed = JSON.parse(raw) as Partial<PersistedSettings>;
     const q: GraphicsQuality =
       parsed.quality === 'low' || parsed.quality === 'medium' || parsed.quality === 'high'
         ? parsed.quality
-        : DEFAULT_SETTINGS.quality;
+        : fallbackQuality;
     return {
       masterVolume:
         typeof parsed.masterVolume === 'number' && Number.isFinite(parsed.masterVolume)
@@ -144,8 +157,8 @@ export class SettingsModal {
         </div>
 
         <div class="settings-controls">
-          <div><b>Controls:</b> WASD + Mouse Move/Aim · <b>Space</b> Jump · <b>LMB</b> Tap heater / Hold lob</div>
-          <div><b>RMB + LMB</b> Roll &amp; launch boulder · <b>Q</b> Pack · <b>E</b> Snow wall · <b>Gamepad</b> 2P Co-op drop-in</div>
+          <div><b>Desktop:</b> WASD + Mouse · <b>Space</b> Jump · <b>LMB</b> Heater / Hold lob · <b>RMB+LMB</b> Boulder · <b>Q/E</b> Pack/Wall</div>
+          <div><b>Phone &amp; iPad:</b> Left stick move · Tap or drag <b>THROW</b> to aim &amp; lob · <b>ROLL</b> + <b>LAUNCH</b> boulder · <b>PACK / WALL / JUMP</b></div>
         </div>
       </div>
     `;
@@ -178,7 +191,14 @@ export class SettingsModal {
       this.cb.onReturnToMenu();
       this.setOpen(false);
     });
-    this.root.querySelector('#sm-fullscreen')?.addEventListener('click', () => this.cb.onToggleFullscreen());
+    const fsBtn = this.root.querySelector<HTMLButtonElement>('#sm-fullscreen');
+    if (fsBtn) {
+      if (!supportsFullscreen()) {
+        fsBtn.style.display = 'none';
+      } else {
+        fsBtn.addEventListener('click', () => this.cb.onToggleFullscreen());
+      }
+    }
 
     this.masterSlider.addEventListener('input', () => {
       const v = Number(this.masterSlider.value) / 100;

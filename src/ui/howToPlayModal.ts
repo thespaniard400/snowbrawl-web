@@ -39,6 +39,7 @@ export class HowToPlayModal {
           <div class="htp-item"><b>Giant Snow Boulders (RMB + LMB):</b> Hold <b>Right Click</b> to pack and tank-steer a rolling snow boulder that plows snow and swallows rivals — keep holding <b>RMB</b> and click <b>Left Click</b> to launch it!</div>
           <div class="htp-item"><b>Living Town Traffic:</b> Hit Georgetown cars with 3 snowballs or 1 boulder to send them skidding onto the curb — townsfolk obey signals and flee nearby splats</div>
           <div class="htp-item"><b>2P Couch Co-op:</b> Connect a controller and toggle <b>2P Co-op</b> for shared-screen Story co-op or Red vs Blue Versus</div>
+          <div class="htp-item"><b>Touch (Phone &amp; iPad):</b> Left thumbstick runs · Tap <b>THROW</b> for heater/select or hold &amp; drag <b>THROW</b> to aim a lob · Tap <b>ROLL</b>, steer with stick, then tap <b>LAUNCH</b> · Hold <b>PACK</b>, <b>WALL</b>, or <b>JUMP</b></div>
         </div>
 
         <div class="hud-row" style="margin-top:14px; justify-content:flex-end">

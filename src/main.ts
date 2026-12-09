@@ -24,11 +24,11 @@ import { LightingPanel } from './ui/lightingPanel';
 import { GameHud, PlayToolMode } from './ui/gameHud';
 import { loadSettings, saveSettings, SettingsModal } from './ui/settingsModal';
 import { HowToPlayModal } from './ui/howToPlayModal';
+import { installViewportLock } from './ui/viewportLock';
 
 function computeResponsiveVerticalFovDeg(aspect: number): number {
   const halfH = Math.tan(THREE.MathUtils.degToRad(ARENA_CAM.hFovDeg * 0.5));
-  const effAspect = aspect < ARENA_CAM.targetAspect ? aspect : ARENA_CAM.targetAspect;
-  return THREE.MathUtils.radToDeg(2 * Math.atan(halfH / effAspect));
+  return THREE.MathUtils.radToDeg(2 * Math.atan(halfH / Math.max(aspect, 0.5)));
 }
 
 function setLoading(pct: number, text: string): void {
@@ -201,11 +201,62 @@ async function main(): Promise<void> {
   snowfall.setQuality(settings.quality);
   snowfall.setEnabled(settings.snowfall);
 
-  const inputMgr = new InputManager(camera, renderer.domElement, mayaCam);
-  inputMgr.coopMode = initialCoop;
-  inputMgr.onFirstInteraction = () => sfx.unlock();
+  const hudRoot = document.getElementById('hud')!;
+  const isDocFullscreen = (): boolean => {
+    const doc = document as Document & { webkitFullscreenElement?: Element | null };
+    return Boolean(doc.fullscreenElement || doc.webkitFullscreenElement);
+  };
+  const toggleFullscreen = (): void => {
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    const docEl = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+    if (!isDocFullscreen()) {
+      if (docEl.requestFullscreen) void docEl.requestFullscreen();
+      else docEl.webkitRequestFullscreen?.();
+    } else {
+      if (doc.exitFullscreen) void doc.exitFullscreen();
+      else doc.webkitExitFullscreen?.();
+    }
+  };
+  const syncViewportLock = installViewportLock({
+    container: app,
+    camera,
+    renderer,
+    targetAspect: ARENA_CAM.targetAspect,
+    getMaxDpr: () => (settings.quality === 'high' ? 2 : settings.quality === 'medium' ? 1.5 : 1),
+    computeFovDeg: computeResponsiveVerticalFovDeg,
+    onResize: (w, h) => tod.resize(w, h),
+  });
 
   let currentToolMode: PlayToolMode = bootToolMode;
+  const returnToMenu = (): void => {
+    manualTodOverride = false;
+    world.startMode('menu', true);
+    snowMesh.decals.clear();
+    snowMesh.sync();
+    syncKidRigs();
+  };
+  const toggleMute = (): void => {
+    sfx.unlock();
+    sfx.setMuted(!sfx.muted);
+    settings.muted = sfx.muted;
+    saveSettings(settings);
+    gameHud.setMuted(sfx.muted);
+    settingsModal.syncFromState(settings);
+  };
+
+  const inputMgr = new InputManager(camera, renderer.domElement, mayaCam, hudRoot, {
+    onReturnToMenu: returnToMenu,
+    onToggleMute: toggleMute,
+    onOpenSettings: () => settingsModal.setOpen(true),
+    onToggleFullscreen: toggleFullscreen,
+    onFirstInteraction: () => sfx.unlock(),
+  });
+  inputMgr.coopMode = initialCoop;
   inputMgr.enabled = currentToolMode === 'play';
 
   // Sculpt mode raycast
@@ -274,10 +325,12 @@ async function main(): Promise<void> {
     lastWallPos = null;
   });
 
-  const hudRoot = document.getElementById('hud')!;
   const syncInputEnabled = (): void => {
     inputMgr.enabled =
       currentToolMode === 'play' && !settingsModal.isOpen() && !howToPlayModal.isOpen() && !contextLost;
+    if (!inputMgr.enabled) {
+      inputMgr.clearTransientInputs();
+    }
   };
   const setToolMode = (mode: PlayToolMode): void => {
     currentToolMode = mode;
@@ -307,13 +360,6 @@ async function main(): Promise<void> {
     snowMesh.sync();
     syncKidRigs();
   };
-  const returnToMenu = (): void => {
-    manualTodOverride = false;
-    world.startMode('menu', true);
-    snowMesh.decals.clear();
-    snowMesh.sync();
-    syncKidRigs();
-  };
   const resetSnowAndDecals = (): void => {
     manualTodOverride = false;
     world.resetAll();
@@ -331,14 +377,7 @@ async function main(): Promise<void> {
     onResetSnow: resetSnowAndDecals,
     onRevive: () => world.reviveAll(),
     onResetCam: () => mayaCam.resetToArenaCam(),
-    onToggleMute: () => {
-      sfx.unlock();
-      sfx.setMuted(!sfx.muted);
-      settings.muted = sfx.muted;
-      saveSettings(settings);
-      gameHud.setMuted(sfx.muted);
-      settingsModal.syncFromState(settings);
-    },
+    onToggleMute: toggleMute,
     onOpenSettings: () => settingsModal.setOpen(true),
   });
   gameHud.setToolMode(currentToolMode);
@@ -356,13 +395,7 @@ async function main(): Promise<void> {
     },
     onRestart: resetSnowAndDecals,
     onReturnToMenu: returnToMenu,
-    onToggleFullscreen: () => {
-      if (!document.fullscreenElement) {
-        void document.documentElement.requestFullscreen?.();
-      } else {
-        void document.exitFullscreen?.();
-      }
-    },
+    onToggleFullscreen: toggleFullscreen,
     onMasterVolumeChange: (v) => {
       sfx.unlock();
       settings.masterVolume = v;
@@ -375,18 +408,12 @@ async function main(): Promise<void> {
       sfx.setAmbientVolume(v);
       saveSettings(settings);
     },
-    onToggleMute: () => {
-      sfx.unlock();
-      sfx.setMuted(!sfx.muted);
-      settings.muted = sfx.muted;
-      saveSettings(settings);
-      gameHud.setMuted(sfx.muted);
-      settingsModal.syncFromState(settings);
-    },
+    onToggleMute: toggleMute,
     onQualityChange: (q: GraphicsQuality) => {
       settings.quality = q;
       tod.setQuality(q);
       snowfall.setQuality(q);
+      syncViewportLock(true);
       saveSettings(settings);
       settingsModal.syncFromState(settings);
     },
@@ -481,16 +508,6 @@ async function main(): Promise<void> {
     }
   });
 
-  window.addEventListener('resize', () => {
-    const w = window.innerWidth;
-    const h = window.innerHeight;
-    camera.aspect = w / h;
-    camera.fov = computeResponsiveVerticalFovDeg(camera.aspect);
-    camera.updateProjectionMatrix();
-    renderer.setSize(w, h);
-    tod.resize(w, h);
-  });
-
   (window as unknown as Record<string, unknown>).__snowbrawl = {
     world,
     sim,
@@ -544,6 +561,7 @@ async function main(): Promise<void> {
 
   const tick = (now: number): void => {
     requestAnimationFrame(tick);
+    syncViewportLock(false);
     if (contextLost) {
       lastTime = now;
       return;
@@ -653,8 +671,21 @@ async function main(): Promise<void> {
       snowMesh.sync();
     }
 
-    gameHud.syncWorld(world, tod.getClock());
-    gameHud.updatePadBadge(inputMgr.getConnectedGamepadCount(), inputMgr.isGamepadActiveForP1(), world.coopMode);
+    const p1 = world.getFighter('p1');
+    if (p1) {
+      inputMgr.setTouchContext({
+        inMenu: world.mode === 'menu',
+        hoveredMenu: Boolean(world.menu.hoveredId),
+        rolling: p1.rolling,
+        packing: p1.packing,
+        building: p1.building,
+        ammo: p1.snowballs,
+        muted: sfx.muted,
+        fullscreen: isDocFullscreen(),
+      });
+    }
+    gameHud.syncWorld(world, tod.getClock(), inputMgr.isTouchActive());
+    gameHud.updatePadBadge(inputMgr.getConnectedGamepadCount(), inputMgr.getInputMode(), world.coopMode);
 
     tod.render();
 
