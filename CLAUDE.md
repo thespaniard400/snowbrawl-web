@@ -25,7 +25,7 @@ Converted from Unreal (`Z-up`, centimeters, left-handed):
 # Build web assets from Z:\Snowbrawl\Art\
 npm run assets:build
 
-# Local dev server (http://localhost:5173)
+# Local dev server (http://localhost:5273)
 npm run dev
 
 # Typecheck + production build

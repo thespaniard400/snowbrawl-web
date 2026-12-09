@@ -4,7 +4,7 @@ Hosted on Cloudflare as static files via the games hub (`https://games.jorgecere
 
 ## How to publish a change
 
-1. Test locally: `npm run dev` (`http://localhost:5173`).
+1. Test locally: `npm run dev` (`http://localhost:5273`).
 2. Build: `npm run build` (outputs to `dist/`).
 3. Publish from any folder:
    ```powershell
