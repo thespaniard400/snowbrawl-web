@@ -42,9 +42,9 @@ export class GameWorld {
   autoReviveSeconds = 3.5;
 
   private nextEntityId = 1;
-  private pendingMenuAction: 'Versus' | 'HowToPlay' | 'Settings' | null = null;
+  private pendingMenuAction: 'HowToPlay' | 'Settings' | 'Invite' | null = null;
 
-  consumePendingMenuAction(): 'Versus' | 'HowToPlay' | 'Settings' | null {
+  consumePendingMenuAction(): 'HowToPlay' | 'Settings' | 'Invite' | null {
     const act = this.pendingMenuAction;
     this.pendingMenuAction = null;
     return act;
@@ -240,7 +240,8 @@ export class GameWorld {
 
   selectMenuWord(id: SnowMenuWordId): void {
     if (id === 'Story') this.startMode('story', true);
-    else if (id === 'Versus' || id === 'HowToPlay' || id === 'Settings') {
+    else if (id === 'Versus') this.startMode('versus', true);
+    else if (id === 'HowToPlay' || id === 'Settings' || id === 'Invite') {
       this.pendingMenuAction = id;
       this.menu.reset();
     }

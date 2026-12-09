@@ -7,6 +7,7 @@ import {
   NetFighterSnap,
   NetWorldSnap,
   normalizeRoomCode,
+  OnlineMatchMode,
   PUBLIC_ROOM,
   ServerMsg,
 } from '../sim/netProtocol';
@@ -314,8 +315,16 @@ export class OnlineClient {
     this.send({ t: 'ready', ready });
   }
 
-  requestStart(): void {
-    this.send({ t: 'start' });
+  setVote(mode: OnlineMatchMode | null): void {
+    this.send({ t: 'vote', mode });
+  }
+
+  requestStart(mode?: OnlineMatchMode): void {
+    this.send(mode ? { t: 'start', mode } : { t: 'start' });
+  }
+
+  returnToLobby(): void {
+    this.send({ t: 'lobby' });
   }
 
   requestRematch(): void {

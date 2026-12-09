@@ -146,7 +146,7 @@ export class GameHud {
       this.menuBarEl.addEventListener(ev, (e) => e.stopPropagation());
     }
     this.menuBarEl.innerHTML = `
-      <div class="mb-prompt" id="mb-prompt">Walk onto <b>STORY</b>, <b>VERSUS</b>, <b>HOW TO PLAY</b>, or <b>SETTINGS</b> and press <b>THROW (Left Click / RT)</b> to select</div>
+      <div class="mb-prompt" id="mb-prompt">Walk onto <b>STORY</b>, <b>VERSUS</b>, <b>HOW TO PLAY</b>, <b>SETTINGS</b>, or <b>INVITE / HOST</b> and press <b>THROW (Left Click / RT)</b> to select</div>
     `;
     hudRoot.appendChild(this.menuBarEl);
 
@@ -275,11 +275,13 @@ export class GameHud {
             ? 'HOW TO PLAY'
             : hov === 'Settings'
               ? 'SETTINGS'
-              : hov.toUpperCase();
+              : hov === 'Invite'
+                ? 'INVITE / HOST'
+                : hov.toUpperCase();
         this.menuPromptEl.innerHTML = `Standing on <b>${label}</b> — ${actionHint} to select!`;
       } else {
         this.menuPromptEl.innerHTML =
-          `Walk onto <b>STORY</b>, <b>VERSUS</b>, <b>HOW TO PLAY</b>, or <b>SETTINGS</b> and ${actionHint} to select`;
+          `Walk onto <b>STORY</b>, <b>VERSUS</b>, <b>HOW TO PLAY</b>, <b>SETTINGS</b>, or <b>INVITE / HOST</b> and ${actionHint} to select`;
       }
     }
 
@@ -354,16 +356,42 @@ export class GameHud {
     if (second) updateCard(this.p2Els, second);
   }
 
-  syncOnline(snap: NetWorldSnap, todClock: number, isTouch = false, localFighterId: string | null = null): void {
-    const inMatch = snap.phase !== 'lobby';
+  syncOnline(
+    snap: NetWorldSnap,
+    todClock: number,
+    isTouch = false,
+    localFighterId: string | null = null,
+    hoveredWord: SnowMenuWordId | null = null,
+    isHost = false
+  ): void {
+    const inLobby = snap.phase === 'lobby';
+    const inMatch = !inLobby;
     this.scoreboardEl.style.display = inMatch ? 'flex' : 'none';
-    this.menuBarEl.style.display = 'none';
+    this.menuBarEl.style.display = inLobby ? 'flex' : 'none';
+
+    if (inLobby) {
+      const actionHint = isTouch ? 'tap <b>THROW</b>' : 'press <b>THROW (Left Click / RT)</b>';
+      if (hoveredWord === 'Story') {
+        this.menuPromptEl.innerHTML = `Standing on <b>STORY</b> — ${actionHint} to vote Story Co-op!`;
+      } else if (hoveredWord === 'Versus') {
+        this.menuPromptEl.innerHTML = `Standing on <b>VERSUS</b> — ${actionHint} to vote 3v3 Versus!`;
+      } else if (hoveredWord === 'Invite') {
+        this.menuPromptEl.innerHTML = `Standing on <b>INVITE / HOST</b> — ${actionHint} to copy invite link or switch rooms!`;
+      } else if (hoveredWord === 'HowToPlay') {
+        this.menuPromptEl.innerHTML = `Standing on <b>HOW TO PLAY</b> — ${actionHint} to view controls`;
+      } else if (hoveredWord === 'Settings') {
+        this.menuPromptEl.innerHTML = `Standing on <b>SETTINGS</b> — ${actionHint} to open settings`;
+      } else {
+        this.menuPromptEl.innerHTML = `Walk onto <b>STORY</b> (co-op) or <b>VERSUS</b> (PvP) and ${actionHint} to choose together`;
+      }
+    }
 
     if (inMatch) {
       this.sbRedScoreEl.textContent = String(snap.wins[0]);
       this.sbBlueScoreEl.textContent = String(snap.wins[1]);
       const todName = todLabel(todClock);
-      this.sbRoundEl.textContent = `ONLINE R${snap.round} · ${todName}`;
+      const modeTag = snap.matchMode === 'story' ? 'STORY' : 'VERSUS';
+      this.sbRoundEl.textContent = `${modeTag} R${snap.round} · ${todName}`;
       const sec = Math.ceil(snap.timeLeft);
       const mm = Math.floor(sec / 60);
       const ss = String(sec % 60).padStart(2, '0');
@@ -382,9 +410,12 @@ export class GameHud {
       const wTxt = snap.lastWinner === 0 ? 'RED TEAM WINS' : snap.lastWinner === 1 ? 'BLUE TEAM WINS' : 'ROUND DRAW';
       this.bannerTitleEl.textContent = `${wTxt} ROUND ${snap.round}!`;
       const nextTod = TOD_NAMES[Math.min(2, snap.round)];
-      this.bannerSubEl.textContent = `Score: Red ${snap.wins[0]} – ${snap.wins[1]} Blue · Next: Round ${snap.round + 1} (${nextTod})`;
-      this.btnNextRound.style.display = 'inline-block';
+      this.bannerSubEl.textContent = isHost
+        ? `Score: Red ${snap.wins[0]} – ${snap.wins[1]} Blue · Next: Round ${snap.round + 1} (${nextTod})`
+        : `Score: Red ${snap.wins[0]} – ${snap.wins[1]} Blue · Next round starting soon…`;
+      this.btnNextRound.style.display = isHost ? 'inline-block' : 'none';
       this.btnPlayAgain.style.display = 'none';
+      this.btnBannerMenu.textContent = isHost ? 'Snow Menu' : 'Leave';
     } else if (snap.phase === 'match_over') {
       this.bannerEl.style.display = 'flex';
       const champ =
@@ -394,11 +425,15 @@ export class GameHud {
             ? 'BLUE TEAM WINS THE MATCH!'
             : 'MATCH DRAW!';
       this.bannerTitleEl.textContent = champ;
-      this.bannerSubEl.textContent = `Final Score: Red ${snap.wins[0]} – ${snap.wins[1]} Blue · Returning to lobby…`;
+      this.bannerSubEl.textContent = isHost
+        ? `Final Score: Red ${snap.wins[0]} – ${snap.wins[1]} Blue`
+        : `Final Score: Red ${snap.wins[0]} – ${snap.wins[1]} Blue · Returning to Snow Menu…`;
       this.btnNextRound.style.display = 'none';
-      this.btnPlayAgain.style.display = 'inline-block';
+      this.btnPlayAgain.style.display = isHost ? 'inline-block' : 'none';
+      this.btnBannerMenu.textContent = isHost ? 'Snow Menu' : 'Leave';
     } else {
       this.bannerEl.style.display = 'none';
+      this.btnBannerMenu.textContent = 'Snow Menu';
     }
 
     if (!this.showDebugCards || isTouch) {

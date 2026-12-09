@@ -7,6 +7,7 @@ export const MAX_ROOM_PLAYERS = 6;
 export const MAX_TEAM_HUMANS = 3;
 
 export type OnlinePhase = 'lobby' | 'playing' | 'round_over' | 'match_over';
+export type OnlineMatchMode = 'story' | 'versus';
 
 export function normalizeRoomCode(raw: string | null | undefined): string | null {
   const s = (raw ?? '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -27,6 +28,7 @@ export interface NetPlayerInfo {
   team: 0 | 1;
   fighterId: string;
   ready: boolean;
+  vote: OnlineMatchMode | null;
 }
 
 export interface NetFighterSnap {
@@ -92,6 +94,7 @@ export interface NetWorldSnap {
   isPublic: boolean;
   hostId: string | null;
   phase: OnlinePhase;
+  matchMode: OnlineMatchMode;
   round: number;
   wins: [number, number];
   timeLeft: number;
@@ -124,7 +127,9 @@ export type ClientMsg =
     }
   | { t: 'team'; team: 0 | 1 }
   | { t: 'ready'; ready: boolean }
-  | { t: 'start' }
+  | { t: 'vote'; mode: OnlineMatchMode | null }
+  | { t: 'start'; mode?: OnlineMatchMode }
+  | { t: 'lobby' }
   | { t: 'rematch' }
   | { t: 'name'; name: string }
   | { t: 'ping'; c: number };

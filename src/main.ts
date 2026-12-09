@@ -268,8 +268,17 @@ async function main(): Promise<void> {
 
   let currentToolMode: PlayToolMode = bootToolMode;
   const returnToMenu = (): void => {
+    if (online.isConnected && online.isHost && online.latestSnap?.phase !== 'lobby') {
+      online.returnToLobby();
+      return;
+    }
+    leaveOnlineToOfflineMenu();
+  };
+  const leaveOnlineToOfflineMenu = (): void => {
     online.disconnect();
-    lobbyBar.sync(false, null, null, 0);
+    onlineModal.setRoomContext(null, false);
+    onlineMenuWasThrowHeld = false;
+    lobbyBar.sync(false, null, null, 0, true);
     manualTodOverride = false;
     world.startMode('menu', true);
     snowMesh.decals.clear();
@@ -388,7 +397,8 @@ async function main(): Promise<void> {
   };
   const flushPendingMenuAction = (): void => {
     const action = world.consumePendingMenuAction();
-    if (action === 'Versus') {
+    if (action === 'Invite') {
+      onlineModal.setRoomContext(online.isConnected ? online.room : null, online.isPublic);
       onlineModal.setOpen(true);
     } else if (action === 'HowToPlay') {
       howToPlayModal.setOpen(true);
@@ -437,18 +447,24 @@ async function main(): Promise<void> {
   gameHud.setCoop(initialCoop);
   gameHud.setMuted(settings.muted);
 
-  const lobbyBar = new LobbyBar(hudRoot, {
-    onSwapTeam: (team) => online.setTeam(team),
-    onToggleReady: (ready) => online.setReady(ready),
-    onStartNow: () => online.requestStart(),
-    onLeave: returnToMenu,
-  });
-
   const startOnlineJoin = (roomCode: string, name: string): void => {
     manualTodOverride = false;
     snowMesh.decals.clear();
     online.connect(roomCode, name);
   };
+
+  const lobbyBar = new LobbyBar(hudRoot, {
+    onHostPrivate: async () => {
+      const code = await online.createPrivateRoom();
+      startOnlineJoin(code, getStoredPlayerName());
+    },
+    onJoinCode: (code) => startOnlineJoin(code, getStoredPlayerName()),
+    onQuickPlay: () => startOnlineJoin(PUBLIC_ROOM, getStoredPlayerName()),
+    onSwapTeam: (team) => online.setTeam(team),
+    onStartMode: (mode) => online.requestStart(mode),
+    onReturnLobby: () => online.returnToLobby(),
+    onLeave: leaveOnlineToOfflineMenu,
+  });
 
   const onlineModal = new OnlineModal(hudRoot, {
     onOpenChange: () => {
@@ -462,25 +478,19 @@ async function main(): Promise<void> {
       startOnlineJoin(code, name);
     },
     onJoinCode: (code, name) => startOnlineJoin(code, name),
-    onLocalVersus: () => {
-      online.disconnect();
-      manualTodOverride = false;
-      world.startMode('versus', true);
-      snowMesh.decals.clear();
-      snowMesh.sync();
-      syncKidRigs();
-    },
+    onLeaveParty: leaveOnlineToOfflineMenu,
   });
 
   online.onStatusChange = () => {
+    onlineModal.setRoomContext(online.isConnected ? online.room : null, online.isPublic);
     if (online.status === 'connected') {
       onlineModal.setOpen(false);
     } else if (online.status === 'error') {
       onlineModal.setOpen(true);
       onlineModal.setStatus(online.lastError || 'Connection error', true);
-      lobbyBar.sync(false, null, null, 0);
+      lobbyBar.sync(false, null, null, 0, world.mode === 'menu');
     } else if (online.status === 'disconnected') {
-      lobbyBar.sync(false, null, null, 0);
+      lobbyBar.sync(false, null, null, 0, world.mode === 'menu');
     }
   };
 
@@ -721,6 +731,7 @@ async function main(): Promise<void> {
   };
 
   let prevOnlinePhase: string | null = null;
+  let onlineMenuWasThrowHeld = false;
   let fpsAccum = 0;
   let fpsFrames = 0;
   let lastAutoTod = tod.getClock();
@@ -809,19 +820,46 @@ async function main(): Promise<void> {
 
       menuSunDir.copy(tod.sun.position).sub(tod.sun.target.position).normalize();
       const me = snap.players.find((p) => p.id === online.localPlayerId);
-      snowMenuRenderer.sync(false, world.menu, sim, dt, menuSunDir, snowMesh.uniforms);
-      snowMenuRenderer.syncOnlineLobby(snap.phase === 'lobby', sim, me?.team ?? 0, menuSunDir, snowMesh.uniforms);
+      const localFighter = renderModels.fighters.find((f) => f.id === localFid);
+      const inLobby = snap.phase === 'lobby';
+      const hoveredWord = inLobby && localFighter ? world.menu.findWordAt(localFighter.x, localFighter.z) : null;
+      world.menu.hoveredId = hoveredWord;
+
+      if (inLobby) {
+        const localInput = inputs[localFid] ?? inputs['p1'];
+        const throwNow = Boolean(inputMgr.enabled && localInput?.throwHeld && !localInput?.rollHeld && !(localFighter?.rolling));
+        if (throwNow && !onlineMenuWasThrowHeld) {
+          if (hoveredWord === 'HowToPlay') {
+            howToPlayModal.setOpen(true);
+          } else if (hoveredWord === 'Settings') {
+            settingsModal.setOpen(true);
+          } else if (hoveredWord === 'Invite') {
+            onlineModal.setRoomContext(online.room, online.isPublic);
+            onlineModal.setOpen(true);
+          }
+        }
+        onlineMenuWasThrowHeld = throwNow;
+      } else {
+        onlineMenuWasThrowHeld = false;
+      }
+
+      const activeVote =
+        me?.vote ?? (snap.countdown !== null ? snap.matchMode : null);
+      const votedWordId: SnowMenuWordId | null =
+        activeVote === 'story' ? 'Story' : activeVote === 'versus' ? 'Versus' : null;
+
+      snowMenuRenderer.sync(inLobby, world.menu, sim, dt, menuSunDir, snowMesh.uniforms, votedWordId);
+      snowMenuRenderer.syncOnlineLobby(false, sim, me?.team ?? 0, menuSunDir, snowMesh.uniforms);
       trafficRenderer.sync(traffic);
       crowdRenderer.sync(crowd, dt);
       sleighFlyover.sync(dt, snap.round, snap.roomElapsed, snap.phase === 'playing');
       snowfall.update(dt);
       snowMesh.sync();
 
-      const localFighter = renderModels.fighters.find((f) => f.id === localFid);
       if (localFighter) {
         inputMgr.setTouchContext({
-          inMenu: false,
-          hoveredMenu: false,
+          inMenu: inLobby,
+          hoveredMenu: Boolean(hoveredWord),
           rolling: localFighter.rolling,
           packing: localFighter.packing,
           building: localFighter.building,
@@ -830,12 +868,13 @@ async function main(): Promise<void> {
           fullscreen: isDocFullscreen(),
         });
       }
-      lobbyBar.sync(true, snap, online.localPlayerId, online.pingMs);
-      gameHud.syncOnline(snap, tod.getClock(), inputMgr.isTouchActive(), localFid);
+      lobbyBar.sync(true, snap, online.localPlayerId, online.pingMs, false);
+      gameHud.syncOnline(snap, tod.getClock(), inputMgr.isTouchActive(), localFid, hoveredWord, online.isHost);
       gameHud.updatePadBadge(inputMgr.getConnectedGamepadCount(), inputMgr.getInputMode(), false);
     } else {
       prevOnlinePhase = null;
-      lobbyBar.sync(false, null, null, 0);
+      onlineMenuWasThrowHeld = false;
+      lobbyBar.sync(false, null, null, 0, world.mode === 'menu');
 
       if (!isPausedOffline) {
         // 1) Step living town traffic & crowd

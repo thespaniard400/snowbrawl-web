@@ -21,7 +21,7 @@ function isTypingTarget(el: EventTarget | null): boolean {
 function isInteractiveUiTarget(el: EventTarget | null): boolean {
   if (!(el instanceof Element) || typeof el.closest !== 'function') return false;
   return Boolean(
-    el.closest('input, textarea, button, a, select, .settings-card, .lp-panel, .hud-panel, #menu-bar')
+    el.closest('input, textarea, button, a, select, .settings-card, .lp-panel, .hud-panel, #menu-bar, #lobby-bar')
   );
 }
 

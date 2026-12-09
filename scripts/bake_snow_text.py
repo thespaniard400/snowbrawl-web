@@ -32,6 +32,7 @@ WORDS = [
     ("Versus", "Versus", 1536, 352, 1.02, False, False),
     ("HowToPlay", "How To Play", 2304, 352, 1.02, False, False),
     ("Settings", "Settings", 1792, 352, 1.02, False, False),
+    ("InviteHost", "Invite / Host", 2304, 300, 1.02, False, False),
 ]
 
 

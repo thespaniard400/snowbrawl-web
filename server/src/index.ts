@@ -1,6 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { BotBrain } from '../../src/sim/botBrain';
 import { createIdleInput, FighterInput, FighterSim, SimEvent, StepCallbacks, ThrowLaunchData } from '../../src/sim/fighter';
+import { MenuLobberController } from '../../src/sim/menuLobber';
 import {
   cleanPlayerName,
   ClientMsg,
@@ -12,6 +13,7 @@ import {
   NetPlayerInfo,
   NetWorldSnap,
   normalizeRoomCode,
+  OnlineMatchMode,
   OnlinePhase,
   PUBLIC_ROOM,
   ROOM_CODE_ALPHABET,
@@ -19,6 +21,7 @@ import {
 } from '../../src/sim/netProtocol';
 import { BoulderSim, SnowballSim } from '../../src/sim/projectiles';
 import { SnowEditOp, SnowFieldSim } from '../../src/sim/snowField';
+import { SnowMenuSim } from '../../src/sim/snowMenu';
 
 export interface Env {
   ROOMS: DurableObjectNamespace<SnowbrawlRoom>;
@@ -37,6 +40,8 @@ interface RoomPlayer {
   team: 0 | 1;
   fighterId: string;
   ready: boolean;
+  vote: OnlineMatchMode | null;
+  wasThrowHeld: boolean;
   joinedAt: number;
   input: FighterInput;
   lastInputSeq: number;
@@ -47,11 +52,8 @@ const SIM_DT = 1 / SIM_HZ;
 const SNAP_EVERY_MS = 50; // 20 Hz world snapshot broadcast
 const ROUND_TIME_LIMIT = 120;
 const MAX_ROUNDS = 3;
-const COUNTDOWN_SECONDS = 3.5;
-const PUBLIC_AUTO_COUNTDOWN_IDLE = 12.0;
 const ROUND_OVER_AUTO_NEXT = 4.5;
 const MATCH_OVER_AUTO_LOBBY = 6.5;
-const LOBBY_TEAM_LINE_HALF = 1.2;
 
 const r3 = (v: number): number => Math.round(v * 1000) / 1000;
 const r2 = (v: number): number => Math.round(v * 100) / 100;
@@ -146,14 +148,18 @@ export default {
 export class SnowbrawlRoom extends DurableObject<Env> {
   private roomName = PUBLIC_ROOM;
   private readonly snowField = new SnowFieldSim();
+  private readonly menu = new SnowMenuSim();
   private readonly fighters: FighterSim[] = [];
   private readonly snowballs: SnowballSim[] = [];
   private readonly boulders: BoulderSim[] = [];
   private readonly bots = new Map<string, BotBrain>();
+  private readonly menuLobbers = new Map<string, MenuLobberController>();
   private readonly players = new Map<string, RoomPlayer>();
   private readonly events: SimEvent[] = [];
 
   private phase: OnlinePhase = 'lobby';
+  private matchMode: OnlineMatchMode = 'story';
+  private hostForceStart = false;
   private round = 1;
   private readonly teamWins: [number, number] = [0, 0];
   private lastWinner: -1 | 0 | 1 = -1;
@@ -174,7 +180,7 @@ export class SnowbrawlRoom extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.snowField.recordJournal = true;
-    this.snowField.resetField();
+    this.enterLobby(true);
   }
 
   private get isPublic(): boolean {
@@ -235,12 +241,18 @@ export class SnowbrawlRoom extends DurableObject<Env> {
     return this.fighters.find((f) => f.id === id);
   }
 
-  private lobbySpawnSpot(team: 0 | 1, indexOnTeam: number): { x: number; z: number; yaw: number } {
-    const zSlots = [0, -3.6, 3.6];
-    const z = zSlots[indexOnTeam % zSlots.length] + (indexOnTeam >= 3 ? 1.4 : 0);
-    const x = team === 0 ? -5.5 : 5.5;
-    const yaw = team === 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
-    return { x, z, yaw };
+  private sculptMenuMounds(): void {
+    this.snowField.applyBrush(-5.9, 3.6, 1.55, 0.92);
+    this.snowField.applyBrush(-6.7, 3.0, 1.15, 0.58);
+
+    this.snowField.applyBrush(5.9, 3.2, 1.55, 0.90);
+    this.snowField.applyBrush(6.7, 3.8, 1.15, 0.56);
+  }
+
+  private lobbySpawnSpot(index: number): { x: number; z: number; yaw: number } {
+    const xSlots = [0, 2.2, -1.9, 4.4, 6.6, 8.5];
+    const x = xSlots[index % xSlots.length];
+    return { x, z: -10.55, yaw: 0 };
   }
 
   private startTicker(): void {
@@ -268,6 +280,7 @@ export class SnowbrawlRoom extends DurableObject<Env> {
 
   private enterLobby(resetSnow = true): void {
     this.phase = 'lobby';
+    this.hostForceStart = false;
     this.round = 1;
     this.teamWins[0] = 0;
     this.teamWins[1] = 0;
@@ -281,18 +294,21 @@ export class SnowbrawlRoom extends DurableObject<Env> {
     this.boulders.length = 0;
     this.events.length = 0;
     this.bots.clear();
+    this.menuLobbers.clear();
     this.fighters.length = 0;
+    this.menu.reset();
 
     if (resetSnow) {
       this.snowField.resetField();
+      this.sculptMenuMounds();
     }
 
-    let redIdx = 0;
-    let blueIdx = 0;
+    let idx = 0;
     for (const p of this.players.values()) {
       p.ready = false;
-      const idx = p.team === 0 ? redIdx++ : blueIdx++;
-      const spot = this.lobbySpawnSpot(p.team, idx);
+      p.vote = null;
+      p.wasThrowHeld = false;
+      const spot = this.lobbySpawnSpot(idx++);
       const fid = `p_${p.id}`;
       p.fighterId = fid;
       const f = new FighterSim(fid, p.team, true, spot.x, spot.z, spot.yaw);
@@ -300,13 +316,51 @@ export class SnowbrawlRoom extends DurableObject<Env> {
       this.fighters.push(f);
     }
 
+    const redLobber = new FighterSim('menu_red', 0, false, -7.1, 3.6, Math.PI * 0.5);
+    redLobber.y = this.snowField.sampleHeightBilinear(redLobber.x, redLobber.z);
+    this.fighters.push(redLobber);
+    this.menuLobbers.set(
+      'menu_red',
+      new MenuLobberController({
+        homeX: -7.1,
+        homeZ: 3.6,
+        peekSpots: [
+          [-5.3, 4.4],
+          [-5.3, 2.7],
+        ],
+        targetId: 'menu_blue',
+        seed: 701,
+        initialDelay: 0.35,
+      })
+    );
+
+    const blueLobber = new FighterSim('menu_blue', 1, false, 7.1, 3.2, -Math.PI * 0.5);
+    blueLobber.y = this.snowField.sampleHeightBilinear(blueLobber.x, blueLobber.z);
+    this.fighters.push(blueLobber);
+    this.menuLobbers.set(
+      'menu_blue',
+      new MenuLobberController({
+        homeX: 7.1,
+        homeZ: 3.2,
+        peekSpots: [
+          [5.3, 4.0],
+          [5.3, 2.3],
+        ],
+        targetId: 'menu_red',
+        seed: 702,
+        initialDelay: 1.55,
+      })
+    );
+
     if (resetSnow && this.players.size > 0) {
       this.broadcast({ t: 'snow_full', ops: this.snowField.journal.slice() });
       this.snowField.drainPendingOps();
     }
   }
 
-  private startOnlineMatch(): void {
+  private startOnlineMatch(mode: OnlineMatchMode = this.matchMode): void {
+    this.matchMode = mode;
+    this.hostForceStart = false;
     this.phase = 'playing';
     this.round = 1;
     this.teamWins[0] = 0;
@@ -320,22 +374,40 @@ export class SnowbrawlRoom extends DurableObject<Env> {
     this.boulders.length = 0;
     this.events.length = 0;
     this.bots.clear();
+    this.menuLobbers.clear();
     this.fighters.length = 0;
     this.snowField.resetField();
 
     const slotZ = [0, -4.0, 4.0];
     const redHumans: RoomPlayer[] = [];
     const blueHumans: RoomPlayer[] = [];
-    for (const p of this.players.values()) {
-      p.ready = false;
-      if (p.team === 0 && redHumans.length < MAX_TEAM_HUMANS) redHumans.push(p);
-      else if (p.team === 1 && blueHumans.length < MAX_TEAM_HUMANS) blueHumans.push(p);
-      else if (redHumans.length < MAX_TEAM_HUMANS) {
-        p.team = 0;
-        redHumans.push(p);
-      } else {
-        p.team = 1;
-        blueHumans.push(p);
+    if (mode === 'story') {
+      for (const p of this.players.values()) {
+        p.ready = false;
+        p.vote = null;
+        p.wasThrowHeld = false;
+        if (redHumans.length < MAX_TEAM_HUMANS) {
+          p.team = 0;
+          redHumans.push(p);
+        } else {
+          p.team = 1;
+          blueHumans.push(p);
+        }
+      }
+    } else {
+      for (const p of this.players.values()) {
+        p.ready = false;
+        p.vote = null;
+        p.wasThrowHeld = false;
+        if (p.team === 0 && redHumans.length < MAX_TEAM_HUMANS) redHumans.push(p);
+        else if (p.team === 1 && blueHumans.length < MAX_TEAM_HUMANS) blueHumans.push(p);
+        else if (redHumans.length < MAX_TEAM_HUMANS) {
+          p.team = 0;
+          redHumans.push(p);
+        } else {
+          p.team = 1;
+          blueHumans.push(p);
+        }
       }
     }
 
@@ -440,6 +512,9 @@ export class SnowbrawlRoom extends DurableObject<Env> {
       let inp: FighterInput;
       if (f.isHuman) {
         inp = playerByFighter.get(f.id)?.input ?? createIdleInput(f.aimYaw);
+      } else if (this.phase === 'lobby') {
+        const ml = this.menuLobbers.get(f.id);
+        inp = ml ? ml.step(dt, f, this.fighters) : createIdleInput(f.aimYaw);
       } else if (this.phase === 'playing') {
         const bot = this.bots.get(f.id);
         inp = bot ? bot.step(dt, f, this.snowField, this.fighters) : createIdleInput(f.aimYaw);
@@ -454,16 +529,17 @@ export class SnowbrawlRoom extends DurableObject<Env> {
         if (f.hitsTaken > prevHits) f.hitsTaken = 0;
         if (f.knockedOut) f.revive(this.snowField, f.x, f.z, f.yaw);
 
-        // Walk-across team selection: Red (-X) vs Blue (+X)
         const player = playerByFighter.get(f.id);
         if (player) {
-          if (f.x < -LOBBY_TEAM_LINE_HALF && player.team !== 0 && this.countTeamHumans(0) < MAX_TEAM_HUMANS) {
-            player.team = 0;
-            f.team = 0;
-          } else if (f.x > LOBBY_TEAM_LINE_HALF && player.team !== 1 && this.countTeamHumans(1) < MAX_TEAM_HUMANS) {
-            player.team = 1;
-            f.team = 1;
+          const throwNow = Boolean(inp.throwHeld && !inp.rollHeld && !f.rolling);
+          if (throwNow && !player.wasThrowHeld) {
+            const word = this.menu.findWordAt(f.x, f.z);
+            if (word === 'Story' || word === 'Versus') {
+              player.vote = word === 'Story' ? 'story' : 'versus';
+              this.hostForceStart = false;
+            }
           }
+          player.wasThrowHeld = throwNow;
         }
       }
     }
@@ -485,23 +561,31 @@ export class SnowbrawlRoom extends DurableObject<Env> {
     if (this.phase === 'lobby') {
       this.lobbyIdleElapsed += dt;
       if (this.players.size > 0) {
-        let allReady = true;
+        let storyVotes = 0;
+        let versusVotes = 0;
         for (const p of this.players.values()) {
-          if (!p.ready) {
-            allReady = false;
-            break;
-          }
+          if (p.vote === 'story') storyVotes++;
+          else if (p.vote === 'versus') versusVotes++;
         }
-        if (allReady && this.countdown === null) {
-          this.countdown = COUNTDOWN_SECONDS;
-        } else if (!allReady && this.isPublic && this.players.size >= 2 && this.lobbyIdleElapsed >= PUBLIC_AUTO_COUNTDOWN_IDLE && this.countdown === null) {
-          this.countdown = COUNTDOWN_SECONDS;
+
+        if (storyVotes === this.players.size) {
+          this.matchMode = 'story';
+          if (this.countdown === null) {
+            this.countdown = this.players.size === 1 ? 0.6 : 3.0;
+          }
+        } else if (versusVotes === this.players.size) {
+          this.matchMode = 'versus';
+          if (this.countdown === null) {
+            this.countdown = this.players.size === 1 ? 0.6 : 3.0;
+          }
+        } else if (!this.hostForceStart) {
+          this.countdown = null;
         }
 
         if (this.countdown !== null) {
           this.countdown = Math.max(0, this.countdown - dt);
           if (this.countdown <= 0) {
-            this.startOnlineMatch();
+            this.startOnlineMatch(this.matchMode);
           }
         }
       } else {
@@ -539,6 +623,7 @@ export class SnowbrawlRoom extends DurableObject<Env> {
         team: p.team,
         fighterId: p.fighterId,
         ready: p.ready,
+        vote: p.vote,
       });
     }
 
@@ -609,6 +694,7 @@ export class SnowbrawlRoom extends DurableObject<Env> {
       isPublic: this.isPublic,
       hostId: this.getHostId(),
       phase: this.phase,
+      matchMode: this.matchMode,
       round: this.round,
       wins: [this.teamWins[0], this.teamWins[1]],
       timeLeft: r2(this.roundTimeLeft),
@@ -648,18 +734,17 @@ export class SnowbrawlRoom extends DurableObject<Env> {
     let fighterId = '';
 
     if (this.phase === 'lobby') {
-      const idx = this.countTeamHumans(team);
-      const spot = this.lobbySpawnSpot(team, idx);
+      const spot = this.lobbySpawnSpot(this.players.size);
       fighterId = `p_${playerId}`;
       const f = new FighterSim(fighterId, team, true, spot.x, spot.z, spot.yaw);
       f.y = this.snowField.sampleHeightBilinear(f.x, f.z);
       this.fighters.push(f);
     } else {
-      // No spectators: take over a bot slot immediately on Red or Blue
-      let candidate = this.fighters.find((f) => !f.isHuman && f.team === team);
-      if (!candidate) {
-        candidate = this.fighters.find((f) => !f.isHuman);
-      }
+      // No spectators: take over a bot slot immediately on Red or Blue (Story prefers Red co-op)
+      let candidate =
+        this.matchMode === 'story'
+          ? this.fighters.find((f) => !f.isHuman && f.team === 0) ?? this.fighters.find((f) => !f.isHuman)
+          : this.fighters.find((f) => !f.isHuman && f.team === team) ?? this.fighters.find((f) => !f.isHuman);
       if (candidate) {
         team = candidate.team === 0 ? 0 : 1;
         fighterId = candidate.id;
@@ -670,7 +755,7 @@ export class SnowbrawlRoom extends DurableObject<Env> {
         }
       } else {
         fighterId = `p_${playerId}`;
-        const spot = this.lobbySpawnSpot(team, 0);
+        const spot = this.lobbySpawnSpot(0);
         const f = new FighterSim(fighterId, team, true, spot.x, spot.z, spot.yaw);
         f.y = this.snowField.sampleHeightBilinear(f.x, f.z);
         this.fighters.push(f);
@@ -683,6 +768,8 @@ export class SnowbrawlRoom extends DurableObject<Env> {
       team,
       fighterId,
       ready: false,
+      vote: null,
+      wasThrowHeld: false,
       joinedAt,
       input: createIdleInput(team === 0 ? Math.PI * 0.5 : -Math.PI * 0.5),
       lastInputSeq: -1,
@@ -800,11 +887,6 @@ export class SnowbrawlRoom extends DurableObject<Env> {
         const f = this.findFighter(player.fighterId);
         if (f) {
           f.team = nextTeam;
-          if ((nextTeam === 0 && f.x >= -LOBBY_TEAM_LINE_HALF) || (nextTeam === 1 && f.x <= LOBBY_TEAM_LINE_HALF)) {
-            f.x = nextTeam === 0 ? -4.5 : 4.5;
-            f.z = clamp(f.z, -8, 8);
-            f.y = this.snowField.sampleHeightBilinear(f.x, f.z);
-          }
         }
       }
       return;
@@ -815,9 +897,26 @@ export class SnowbrawlRoom extends DurableObject<Env> {
       return;
     }
 
+    if (parsed.t === 'vote' && this.phase === 'lobby') {
+      player.vote = parsed.mode === 'story' || parsed.mode === 'versus' ? parsed.mode : null;
+      this.hostForceStart = false;
+      return;
+    }
+
     if (parsed.t === 'start' && this.phase === 'lobby') {
       if (player.id === this.getHostId()) {
-        this.countdown = Math.min(this.countdown ?? COUNTDOWN_SECONDS, 1.0);
+        if (parsed.mode === 'story' || parsed.mode === 'versus') {
+          this.matchMode = parsed.mode;
+        }
+        this.hostForceStart = true;
+        this.countdown = 0.8;
+      }
+      return;
+    }
+
+    if (parsed.t === 'lobby') {
+      if (player.id === this.getHostId()) {
+        this.enterLobby(true);
       }
       return;
     }
@@ -827,7 +926,7 @@ export class SnowbrawlRoom extends DurableObject<Env> {
         if (this.phase === 'round_over') {
           this.startNextRound();
         } else if (this.phase === 'match_over') {
-          this.enterLobby(true);
+          this.startOnlineMatch(this.matchMode);
         }
       }
     }

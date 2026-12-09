@@ -6,12 +6,12 @@ export interface OnlineModalCallbacks {
   onQuickPlay: (name: string) => void;
   onHostPrivate: (name: string) => Promise<void>;
   onJoinCode: (code: string, name: string) => void;
-  onLocalVersus: () => void;
+  onLeaveParty: () => void;
 }
 
 /**
- * Online / Versus mode chooser modal opened when selecting "Versus" on the Snow Menu.
- * Supports Quick Play (Public), Host Private 4-letter Room, Join Room Code, or Offline Local Versus.
+ * Multiplayer party & invite/host modal opened from "Invite / Host" on the Snow Menu.
+ * Supports Quick Play (Public), Host Private 4-letter Room, Join Room Code, and Invite Copy / Leave when connected.
  */
 export class OnlineModal {
   readonly root: HTMLElement;
@@ -21,6 +21,11 @@ export class OnlineModal {
   private readonly codeIn: HTMLInputElement;
   private readonly statusEl: HTMLElement;
   private readonly hostBtn: HTMLButtonElement;
+  private readonly activeBox: HTMLElement;
+  private readonly activeRoomEl: HTMLElement;
+  private readonly copyInviteBtn: HTMLButtonElement;
+  private currentRoom: string | null = null;
+  private copyTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(parent: HTMLElement, cb: OnlineModalCallbacks) {
     this.cb = cb;
@@ -37,10 +42,21 @@ export class OnlineModal {
       <div class="settings-card online-card">
         <div class="settings-head">
           <div>
-            <div class="settings-title">Versus — Online &amp; Local</div>
-            <div class="settings-sub">Walk onto the Red or Blue side in the lobby to pick your team (bots fill 3v3)</div>
+            <div class="settings-title">Multiplayer Party — Invite &amp; Host</div>
+            <div class="settings-sub">Host or join a room, then choose Story Co-op or 3v3 Versus together on the Snow Menu</div>
           </div>
           <button class="hud-btn active" id="om-close">Back (Esc)</button>
+        </div>
+
+        <div class="om-active-room" id="om-active-room" style="display:none">
+          <div class="om-active-info">
+            <span class="om-active-label">Connected Party</span>
+            <span class="om-active-code" id="om-active-code">ROOM ABCD</span>
+          </div>
+          <div class="hud-row">
+            <button class="hud-btn active" id="om-copy-invite">Copy Invite Link</button>
+            <button class="hud-btn" id="om-leave-party">Leave Party</button>
+          </div>
         </div>
 
         <div class="online-field">
@@ -51,7 +67,7 @@ export class OnlineModal {
         <div class="online-primary-grid">
           <button class="hud-btn active online-big-btn" id="om-quick">
             <span class="online-btn-title">Quick Play (Online)</span>
-            <span class="online-btn-sub">Join live Red vs Blue public arena</span>
+            <span class="online-btn-sub">Join live public Snow Menu lobby</span>
           </button>
           <button class="hud-btn online-big-btn" id="om-host">
             <span class="online-btn-title">Host Private Room</span>
@@ -66,11 +82,8 @@ export class OnlineModal {
 
         <div class="online-status" id="om-status"></div>
 
-        <div class="online-divider"><span>or play offline</span></div>
-
-        <div class="hud-row" style="justify-content:space-between; align-items:center">
-          <button class="hud-btn" id="om-local">Local 3v3 Versus (1P / 2P Co-op)</button>
-          <button class="hud-btn" id="om-cancel">Cancel</button>
+        <div class="hud-row" style="justify-content:flex-end; align-items:center; margin-top:12px">
+          <button class="hud-btn" id="om-cancel">Close</button>
         </div>
       </div>
     `;
@@ -80,12 +93,32 @@ export class OnlineModal {
     this.codeIn = this.root.querySelector('#om-code')!;
     this.statusEl = this.root.querySelector('#om-status')!;
     this.hostBtn = this.root.querySelector('#om-host')!;
+    this.activeBox = this.root.querySelector('#om-active-room')!;
+    this.activeRoomEl = this.root.querySelector('#om-active-code')!;
+    this.copyInviteBtn = this.root.querySelector('#om-copy-invite')!;
 
     this.root.addEventListener('click', (e) => {
       if (e.target === this.root) this.setOpen(false);
     });
     this.root.querySelector('#om-close')?.addEventListener('click', () => this.setOpen(false));
     this.root.querySelector('#om-cancel')?.addEventListener('click', () => this.setOpen(false));
+
+    this.copyInviteBtn.addEventListener('click', () => {
+      if (!this.currentRoom) return;
+      const url = new URL(window.location.href);
+      url.searchParams.set('room', this.currentRoom);
+      void navigator.clipboard?.writeText(url.toString());
+      this.copyInviteBtn.textContent = 'Copied Link!';
+      if (this.copyTimer !== null) clearTimeout(this.copyTimer);
+      this.copyTimer = setTimeout(() => {
+        this.copyInviteBtn.textContent = 'Copy Invite Link';
+      }, 1500);
+    });
+
+    this.root.querySelector('#om-leave-party')?.addEventListener('click', () => {
+      this.setOpen(false);
+      this.cb.onLeaveParty();
+    });
 
     this.nameIn.addEventListener('change', () => {
       this.nameIn.value = savePlayerName(this.nameIn.value);
@@ -94,7 +127,7 @@ export class OnlineModal {
     this.root.querySelector('#om-quick')?.addEventListener('click', () => {
       const name = savePlayerName(this.nameIn.value);
       this.nameIn.value = name;
-      this.setStatus('Connecting to Public Arena…', false);
+      this.setStatus('Connecting to Public Lobby…', false);
       this.cb.onQuickPlay(name);
     });
 
@@ -130,11 +163,16 @@ export class OnlineModal {
         submitJoin();
       }
     });
+  }
 
-    this.root.querySelector('#om-local')?.addEventListener('click', () => {
-      this.setOpen(false);
-      this.cb.onLocalVersus();
-    });
+  setRoomContext(room: string | null, isPublic: boolean): void {
+    this.currentRoom = room;
+    if (!room) {
+      this.activeBox.style.display = 'none';
+      return;
+    }
+    this.activeBox.style.display = 'flex';
+    this.activeRoomEl.textContent = isPublic ? 'PUBLIC LOBBY' : `ROOM ${room.toUpperCase()}`;
   }
 
   isOpen(): boolean {

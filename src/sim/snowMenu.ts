@@ -1,6 +1,6 @@
 import { FighterInput, FighterSim } from './fighter';
 
-export type SnowMenuWordId = 'SnowBrawl' | 'Story' | 'Versus' | 'HowToPlay' | 'Settings';
+export type SnowMenuWordId = 'SnowBrawl' | 'Story' | 'Versus' | 'HowToPlay' | 'Settings' | 'Invite';
 
 export interface SnowMenuWord {
   id: SnowMenuWordId;
@@ -81,6 +81,18 @@ export class SnowMenuSim {
       inkHalfH: 1.08,
       selectable: true,
     },
+    {
+      id: 'Invite',
+      label: 'INVITE / HOST',
+      texFile: 'T_SnowText_InviteHost.webp',
+      x: -7.1,
+      z: -9.85,
+      height: 2.15,
+      aspect: 4.5,
+      inkHalfW: 4.35,
+      inkHalfH: 0.85,
+      selectable: true,
+    },
   ];
 
   hoveredId: SnowMenuWordId | null = null;
@@ -96,6 +108,13 @@ export class SnowMenuSim {
   private hitWord(w: SnowMenuWord, x: number, z: number): boolean {
     if (!w.selectable) return false;
     return Math.abs(x - w.x) <= w.inkHalfW && Math.abs(z - w.z) <= w.inkHalfH;
+  }
+
+  findWordAt(x: number, z: number): SnowMenuWordId | null {
+    for (const w of this.words) {
+      if (this.hitWord(w, x, z)) return w.id;
+    }
+    return null;
   }
 
   /** Updates hover glow and returns the word ID picked if a human pressed Throw while standing on it. */

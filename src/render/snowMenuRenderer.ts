@@ -438,7 +438,8 @@ export class SnowMenuRenderer {
     field: SnowFieldSim,
     dt: number,
     sunDir?: THREE.Vector3,
-    snowUniforms?: SnowShaderUniforms
+    snowUniforms?: SnowShaderUniforms,
+    votedWordId?: SnowMenuWordId | null
   ): void {
     this.group.visible = visible;
     if (!visible) return;
@@ -461,7 +462,8 @@ export class SnowMenuRenderer {
         v.uniforms.uHollowTint.value.copy(snowUniforms.uHollowTint.value);
       }
       const isHover = v.selectable && menu.hoveredId === v.word.id;
-      const targetGlow = isHover ? 1 : 0;
+      const isVoted = v.selectable && votedWordId === v.word.id;
+      const targetGlow = isHover ? 1 : isVoted ? 0.62 : 0;
       v.glow += (targetGlow - v.glow) * Math.min(1, 10 * dt);
       v.uniforms.uGlow.value = v.glow;
     }
