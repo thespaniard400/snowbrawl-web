@@ -335,11 +335,14 @@ function reportSizes() {
   console.log(`  TOTAL       ${String(count).padStart(3)} files  ${(total / 1048576).toFixed(2).padStart(6)} MiB\n`);
 }
 
-console.log('[assets] Building web assets from Z:\\Snowbrawl\\Art...');
+const onlyCharacters = process.argv.includes('--only-characters');
+console.log(onlyCharacters ? '[assets] Rebuilding character GLBs only...' : '[assets] Building web assets from Z:\\Snowbrawl\\Art...');
 await buildCharacters();
-await buildRoads();
-await buildProceduralBuildings();
-await buildVehicles();
-buildUi();
-buildAudio();
+if (!onlyCharacters) {
+  await buildRoads();
+  await buildProceduralBuildings();
+  await buildVehicles();
+  buildUi();
+  buildAudio();
+}
 reportSizes();

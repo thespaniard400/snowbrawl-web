@@ -252,7 +252,8 @@ export class SnowFieldSim {
   depositBurst(wx: number, wz: number, ballRadius: number): void {
     const spread = Math.max(ballRadius * 1.5, this.burstMinSpread);
     const volume = this.burstSnowFluff * (4 / 3) * Math.PI * ballRadius ** 3;
-    const delta = volume / ((2 / 3) * Math.PI * spread * spread);
+    const volDelta = volume / ((2 / 3) * Math.PI * spread * spread);
+    const delta = Math.max(volDelta, ballRadius * 1.4);
     this.applyBrush(wx, wz, spread, delta);
   }
 

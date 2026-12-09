@@ -149,45 +149,7 @@ const AWNING_COLORS = [0xcc1a14, 0x1a7333, 0x1f2e73, 0xf2e6cc];
 
 export interface TownBuildResult {
   group: THREE.Group;
-  testKidMixer: THREE.AnimationMixer | null;
   townSnowUniforms: SnowShaderUniforms;
-}
-
-function createTeamKidMaterial(baseMat: THREE.MeshStandardMaterial, teamColor: THREE.Color): THREE.MeshStandardMaterial {
-  const mat = baseMat.clone();
-  mat.vertexColors = true;
-  mat.roughness = 0.8;
-  mat.metalness = 0.0;
-  mat.customProgramCacheKey = () => 'kid_team_tint_v1';
-
-  mat.onBeforeCompile = (shader) => {
-    shader.uniforms.uTeamColor = { value: teamColor };
-    shader.uniforms.uTintScale = { value: 6.0 };
-
-    shader.fragmentShader = shader.fragmentShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-uniform vec3 uTeamColor;
-uniform float uTintScale;`
-      )
-      .replace(
-        '#include <map_fragment>',
-        `#ifdef USE_MAP
-  vec3 kidTex = texture2D( map, vMapUv ).rgb;
-  float kidAlpha = 0.0;
-  #ifdef USE_COLOR_ALPHA
-    kidAlpha = vColor.a;
-  #endif
-  float kidLum = dot(kidTex, vec3(0.2126, 0.7152, 0.0722));
-  vec3 kidTinted = uTeamColor * kidLum * uTintScale;
-  diffuseColor.rgb = mix(kidTex, kidTinted, kidAlpha);
-#endif`
-      )
-      .replace('#include <color_fragment>', '// kid vertex color alpha handled in map_fragment');
-  };
-
-  return mat;
 }
 
 export async function buildTownScene(
@@ -483,36 +445,10 @@ export async function buildTownScene(
 
   batcher.buildInto(group);
 
-  // 4) Quick Phase 1 Asset Sanity Check: 1 animated kid + 1 sample vehicle on the north street
-  onProgress?.('Spawning character & car sanity check…', 0.9);
-  let testKidMixer: THREE.AnimationMixer | null = null;
+  // 4) Quick sample vehicle on the north street (traffic system added in Phase 3)
+  onProgress?.('Spawning street vehicle preview…', 0.9);
   try {
-    const [kidGltf, carGltf] = await Promise.all([
-      loader.loadAsync('./assets/characters/kid.glb'),
-      loader.loadAsync('./assets/vehicles/car_red.glb'),
-    ]);
-    const kid = kidGltf.scene;
-    kid.name = 'TestKid';
-    kid.position.set(-2.5, 0, -2.5);
-    kid.rotation.y = Math.PI * 0.15;
-    const redTeam = new THREE.Color(0.88, 0.13, 0.11);
-    kid.traverse((obj) => {
-      if ((obj as THREE.Mesh).isMesh) {
-        const m = obj as THREE.Mesh;
-        m.castShadow = true;
-        m.receiveShadow = true;
-        if (m.material instanceof THREE.MeshStandardMaterial) {
-          m.material = createTeamKidMaterial(m.material, redTeam);
-        }
-      }
-    });
-    group.add(kid);
-    if (kidGltf.animations.length > 0) {
-      testKidMixer = new THREE.AnimationMixer(kid);
-      const idleClip = THREE.AnimationClip.findByName(kidGltf.animations, 'Idle') ?? kidGltf.animations[0];
-      testKidMixer.clipAction(idleClip).play();
-    }
-
+    const carGltf = await loader.loadAsync('./assets/vehicles/car_red.glb');
     const car = carGltf.scene;
     car.name = 'TestCar_Red';
     // Scale car_red from unit box (~0.94 long) to 3.7172 m (matches vehicle_specs.json)
@@ -531,8 +467,8 @@ export async function buildTownScene(
     });
     group.add(car);
   } catch (err) {
-    console.warn('[town] Test kid/car preview skipped:', err);
+    console.warn('[town] Test car preview skipped:', err);
   }
 
-  return { group, testKidMixer, townSnowUniforms };
+  return { group, townSnowUniforms };
 }

@@ -100,6 +100,19 @@ def export_character(name, skel_fbx, tex_path, clip_specs, out_glb, expect_alpha
     if arm is None or not meshes:
         raise RuntimeError(f"Missing armature or mesh in {skel_fbx}")
 
+    # Normalize Houdini/Blender 0.01 cm->m armature scale mismatch so skeleton & mesh share 1:1 meters
+    max_arm_s = max(abs(s) for s in arm.scale)
+    max_mesh_h = max((max(v.co.y for v in m.data.vertices) - min(v.co.y for v in m.data.vertices)) for m in meshes)
+    if max_arm_s < 0.05 and max_mesh_h > 10.0:
+        sx, sy, sz = arm.scale.x, arm.scale.y, arm.scale.z
+        arm.scale = (1.0, 1.0, 1.0)
+        for m in meshes:
+            for v in m.data.vertices:
+                v.co.x *= sx
+                v.co.y *= sy
+                v.co.z *= sz
+            m.data.update()
+
     for m in meshes:
         setup_material(m, tex_path)
         if expect_alpha:
@@ -108,6 +121,20 @@ def export_character(name, skel_fbx, tex_path, clip_specs, out_glb, expect_alpha
                 raise RuntimeError(f"{name}: vertex alpha mask missing or constant in {skel_fbx}")
 
     clips = append_anim_clips(arm, clip_specs)
+
+    # Reset rest pose cleanly on exported default pose while keeping NLA tracks intact
+    arm.animation_data.action = None
+    for pb in arm.pose.bones:
+        pb.location = (0.0, 0.0, 0.0)
+        pb.rotation_quaternion = (1.0, 0.0, 0.0, 0.0)
+        pb.rotation_euler = (0.0, 0.0, 0.0)
+        pb.scale = (1.0, 1.0, 1.0)
+
+    mesh_y_min = min(min(v.co.y for v in m.data.vertices) for m in meshes)
+    mesh_y_max = max(max(v.co.y for v in m.data.vertices) for m in meshes)
+    bone_y_min = min(b.head_local.y for b in arm.data.bones)
+    bone_y_max = max(b.head_local.y for b in arm.data.bones)
+    print(f"[chars] {name} normalized bounds: meshY=[{mesh_y_min:.3f}, {mesh_y_max:.3f}] boneY=[{bone_y_min:.3f}, {bone_y_max:.3f}] armScale={tuple(round(s,3) for s in arm.scale)}")
 
     bpy.ops.object.select_all(action="DESELECT")
     arm.select_set(True)

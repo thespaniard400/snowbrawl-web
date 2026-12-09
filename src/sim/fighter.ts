@@ -1,0 +1,959 @@
+import { SnowFieldSim } from './snowField';
+import { ARENA_HARD_EDGE, clampToArena, hitsTownObstacle } from './townObstacles';
+
+export const HEATER_CHARGE = -1;
+
+export interface FighterInput {
+  moveX: number; // world XZ move intent (-1..1)
+  moveZ: number;
+  aimYaw: number; // radians, atan2(dx, dz), local +Z forward
+  hasAim: boolean;
+  turnInput: number; // -1 (A/left) .. +1 (D/right) for tank rolling
+  jumpPressed: boolean;
+  throwHeld: boolean; // LMB / RT
+  packHeld: boolean; // Q / LB / X
+  buildHeld: boolean; // E / RB
+  rollHeld: boolean; // RMB / LT
+}
+
+export type SimEvent =
+  | { type: 'throw'; fighterId: string; x: number; y: number; z: number; wasWoundUp: boolean }
+  | { type: 'pack_scoop' | 'pack_pat' | 'wall_pulse'; fighterId: string; x: number; y: number; z: number }
+  | {
+      type: 'footstep';
+      fighterId: string;
+      x: number;
+      y: number;
+      z: number;
+      moveYaw: number;
+      isLeft: boolean;
+      isLocalHuman: boolean;
+    }
+  | { type: 'hit_kid'; fighterId: string; x: number; y: number; z: number; dirX: number; dirZ: number }
+  | { type: 'hit_snow'; x: number; y: number; z: number; dirX: number; dirZ: number }
+  | {
+      type: 'burst';
+      x: number;
+      y: number;
+      z: number;
+      radius: number;
+      awayX: number;
+      awayZ: number;
+      chunks?: number;
+      speedScale?: number;
+      life?: number;
+    };
+
+export function createIdleInput(aimYaw = 0): FighterInput {
+  return {
+    moveX: 0,
+    moveZ: 0,
+    aimYaw,
+    hasAim: false,
+    turnInput: 0,
+    jumpPressed: false,
+    throwHeld: false,
+    packHeld: false,
+    buildHeld: false,
+    rollHeld: false,
+  };
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function wrapAngle(a: number): number {
+  let r = (a + Math.PI) % (Math.PI * 2);
+  if (r < 0) r += Math.PI * 2;
+  return r - Math.PI;
+}
+
+function stepTowardsAngle(current: number, target: number, maxStep: number): number {
+  const diff = wrapAngle(target - current);
+  if (Math.abs(diff) <= maxStep) return wrapAngle(target);
+  return wrapAngle(current + Math.sign(diff) * maxStep);
+}
+
+/** Matches FKidAssets::StepLength in SnowKid.h (meters). */
+export function computeStepLength(speed: number): number {
+  const walkClipSpeed = 1.1;
+  const runClipSpeed = 3.0;
+  if (speed < 2.4) {
+    const r = clamp(speed / walkClipSpeed, 0.6, 1.8);
+    return (speed * 1.0) / (2 * r);
+  }
+  const r = clamp(speed / runClipSpeed, 0.8, 1.8);
+  return (speed * 0.6) / (2 * r);
+}
+
+export interface ThrowLaunchData {
+  originX: number;
+  originY: number;
+  originZ: number;
+  velX: number;
+  velY: number;
+  velZ: number;
+}
+
+export interface StepCallbacks {
+  emit: (ev: SimEvent) => void;
+  spawnSnowball: (owner: FighterSim, launch: ThrowLaunchData) => void;
+  spawnBoulder: (owner: FighterSim, ballX: number, ballY: number, ballZ: number, dirX: number, dirZ: number, radius: number) => void;
+}
+
+/**
+ * Pure TypeScript simulation state for a Snowbrawl kid fighter.
+ * Port of Source/Snowbrawl/SnowCharacter.h/.cpp + SnowSculptComponent.h/.cpp in meters (Y-up).
+ */
+export class FighterSim {
+  readonly id: string;
+  team: number;
+  isHuman: boolean;
+
+  // Transform & kinematics (y = feet height)
+  x = 0;
+  y = 0;
+  z = 0;
+  vx = 0;
+  vy = 0;
+  vz = 0;
+  yaw = 0;
+  aimYaw = 0;
+  grounded = true;
+
+  // Constants (cm -> m)
+  readonly walkSpeed = 4.0;
+  readonly jumpVelocity = 5.0;
+  readonly gravity = 9.8;
+  readonly capsuleRadius = 0.34;
+  readonly capsuleHeight = 1.75;
+  readonly maxStepHeight = 0.4;
+
+  // Throw tuning
+  readonly tapThreshold = 0.16;
+  readonly chargeTime = 1.1;
+  readonly minThrowRange = 1.8;
+  readonly maxThrowRange = 11.0;
+  readonly minThrowElevDeg = 22;
+  readonly maxThrowElevDeg = 52;
+  readonly heaterSpeed = 19.0;
+  readonly heaterElevDeg = 4;
+  readonly coverReleaseReach = 1.7;
+  readonly throwApexTime = 0.35;
+
+  // Pack tuning
+  readonly packTime = 0.8;
+  readonly packChainSpeedup = 0.85;
+  readonly digRadius = 0.8;
+  readonly digDepth = -0.22;
+  readonly digForwardOffset = 0.9;
+  readonly digMaxPitDepth = 0.28;
+
+  // Wall build tuning
+  readonly wallDistance = 1.35;
+  readonly wallHalfLength = 1.0;
+  readonly wallHalfThickness = 0.22;
+  readonly wallEdge = 0.65;
+  readonly wallHeight = 2.4;
+  readonly wallPulseInterval = 0.25;
+  readonly wallPulseRise = 0.17;
+
+  // Roll tuning
+  readonly minRollRadius = 0.24;
+  readonly maxRollRadius = 0.72;
+  readonly rollDistToMax = 13.0;
+  readonly rollCarveEvery = 0.6;
+  readonly rollTurnRateDeg = 110;
+  readonly rollBodyTurnRateDeg = 150;
+  readonly rollWobbleDeg = 16;
+  readonly rollTopSpeed = 1.15;
+  readonly rollStartInput = 0.4;
+  readonly rollRampTime = 3.0;
+  readonly stunTime = 1.6;
+  readonly rollMoundFrac = 0.6;
+  readonly rollMoundMin = 0.3;
+
+  // Gameplay state
+  snowballs = 3;
+  readonly maxSnowballs = 3;
+  hitsTaken = 0;
+  readonly hitsToKnockout = 3;
+  knockedOut = false;
+  fallYaw = 0;
+  koTimer = 0;
+  hitFlashLeft = 0;
+  stunLeft = 0;
+  celebrating = false;
+
+  capturedByBoulderId: number | null = null;
+  captureSlot = 0;
+
+  // Throw state
+  isChargingThrow = false;
+  chargeElapsed = 0;
+  throwCount = 0;
+  lastThrowWasWoundUp = false;
+
+  // Pack state
+  packing = false;
+  currentPackTime = 0.8;
+  packProgressElapsed = 0;
+  packsThisHold = 0;
+  private packPatPlayed = false;
+  packStartCounter = 0;
+
+  // Build state
+  building = false;
+  wallPulseAccum = 0;
+  wallPulseCount = 0;
+
+  // Roll state
+  rolling = false;
+  rollRadius = 0;
+  rollDist = 0;
+  rollElapsed = 0;
+  rollWobbleTime = 0;
+  rollSpinRad = 0;
+  private rollCarveAccum = 0;
+  private lastRollX = 0;
+  private lastRollZ = 0;
+
+  // Input edge tracking
+  private prevThrowHeld = false;
+  private prevRollHeld = false;
+  private prevJumpPressed = false;
+
+  // Footstep trail tracking
+  private stepDist = 0;
+  private nextFootLeft = false;
+
+  readonly spawnX: number;
+  readonly spawnZ: number;
+  readonly spawnYaw: number;
+
+  constructor(id: string, team: number, isHuman: boolean, x: number, z: number, yaw: number) {
+    this.id = id;
+    this.team = team;
+    this.isHuman = isHuman;
+    this.x = x;
+    this.z = z;
+    this.yaw = yaw;
+    this.aimYaw = yaw;
+    this.spawnX = x;
+    this.spawnZ = z;
+    this.spawnYaw = yaw;
+  }
+
+  get horizontalSpeed(): number {
+    return Math.hypot(this.vx, this.vz);
+  }
+
+  isWindingUp(): boolean {
+    return this.isChargingThrow && this.chargeElapsed >= this.tapThreshold;
+  }
+
+  getThrowCharge(): number {
+    if (!this.isChargingThrow) return 0;
+    const held = this.chargeElapsed - this.tapThreshold;
+    return clamp(held / Math.max(this.chargeTime, 0.01), 0, 1);
+  }
+
+  getPackProgress(): number {
+    if (!this.packing || this.currentPackTime <= 0) return 0;
+    return clamp(this.packProgressElapsed / this.currentPackTime, 0, 1);
+  }
+
+  getRollFraction(): number {
+    return clamp((this.rollRadius - this.minRollRadius) / Math.max(this.maxRollRadius - this.minRollRadius, 0.01), 0, 1);
+  }
+
+  getRollBallPosition(): { x: number; y: number; z: number } {
+    const r = Math.max(this.rollRadius, this.minRollRadius);
+    const fwdX = Math.sin(this.yaw);
+    const fwdZ = Math.cos(this.yaw);
+    const offset = this.capsuleRadius + r + 0.04;
+    return {
+      x: this.x + fwdX * offset,
+      y: this.y + r,
+      z: this.z + fwdZ * offset,
+    };
+  }
+
+  computeThrow(field: SnowFieldSim, charge: number): ThrowLaunchData {
+    const c = clamp(charge, 0, 1);
+    const yaw = this.aimYaw;
+    const fwdX = Math.sin(yaw);
+    const fwdZ = Math.cos(yaw);
+
+    // Body chest height is ~1.28 m above feet (matches Unreal actor center + 40 uu = 88 + 40 = 128 cm)
+    let originX = this.x + fwdX * 0.55;
+    let originZ = this.z + fwdZ * 0.55;
+    let originY = this.y + 1.28;
+
+    // Throw OUT of cover: scan 0.40..1.70 m in front; if own wall crest rises near/above hand, release above crest
+    let bestH = -Number.MAX_VALUE;
+    let bestD = 0.55;
+    for (let d = 0.4; d <= this.coverReleaseReach + 1e-4; d += 0.2) {
+      const h = field.sampleHeightBilinear(this.x + fwdX * d, this.z + fwdZ * d);
+      if (h > bestH) {
+        bestH = h;
+        bestD = d;
+      }
+    }
+    if (bestH + 0.25 > originY) {
+      originX = this.x + fwdX * Math.max(bestD, 0.55);
+      originZ = this.z + fwdZ * Math.max(bestD, 0.55);
+      originY = bestH + 0.3;
+    }
+
+    if (charge < 0) {
+      // Heater: flat and fast
+      const he = (this.heaterElevDeg * Math.PI) / 180;
+      const cosE = Math.cos(he);
+      const sinE = Math.sin(he);
+      return {
+        originX,
+        originY,
+        originZ,
+        velX: fwdX * cosE * this.heaterSpeed,
+        velY: sinE * this.heaterSpeed,
+        velZ: fwdZ * cosE * this.heaterSpeed,
+      };
+    }
+
+    const elev = ((lerp(this.minThrowElevDeg, this.maxThrowElevDeg, c)) * Math.PI) / 180;
+    const range = lerp(this.minThrowRange, this.maxThrowRange, c);
+    const speed = Math.sqrt((range * this.gravity) / Math.max(Math.sin(2 * elev), 0.1));
+    const cosE = Math.cos(elev);
+    const sinE = Math.sin(elev);
+    return {
+      originX,
+      originY,
+      originZ,
+      velX: fwdX * cosE * speed,
+      velY: sinE * speed,
+      velZ: fwdZ * cosE * speed,
+    };
+  }
+
+  takeHit(dirX: number, dirZ: number, hitX: number, hitY: number, hitZ: number, emit: (ev: SimEvent) => void): void {
+    if (this.knockedOut) return;
+    const len = Math.hypot(dirX, dirZ) || 1;
+    const nx = dirX / len;
+    const nz = dirZ / len;
+    emit({
+      type: 'burst',
+      x: hitX,
+      y: hitY,
+      z: hitZ,
+      radius: 0.14,
+      awayX: -nx,
+      awayZ: -nz,
+      chunks: 8,
+      speedScale: 0.45,
+      life: 0.45,
+    });
+    emit({
+      type: 'hit_kid',
+      fighterId: this.id,
+      x: hitX,
+      y: hitY,
+      z: hitZ,
+      dirX: nx,
+      dirZ: nz,
+    });
+    this.hitFlashLeft = 0.15;
+    this.hitsTaken++;
+    if (this.hitsTaken >= this.hitsToKnockout) {
+      this.knockOut(nx, nz, null);
+    }
+  }
+
+  knockOut(dirX: number, dirZ: number, field: SnowFieldSim | null, emit?: (ev: SimEvent) => void): void {
+    if (this.knockedOut) return;
+    this.knockedOut = true;
+    this.koTimer = 0;
+    this.cancelPacking();
+    this.setBuilding(false);
+    this.stopRolling(field, true);
+    this.isChargingThrow = false;
+    this.vx = 0;
+    this.vy = 0;
+    this.vz = 0;
+    this.fallYaw = Math.hypot(dirX, dirZ) > 0.01 ? Math.atan2(dirX, dirZ) : this.yaw;
+    if (emit) {
+      emit({
+        type: 'hit_kid',
+        fighterId: this.id,
+        x: this.x,
+        y: this.y + 0.9,
+        z: this.z,
+        dirX,
+        dirZ,
+      });
+    }
+  }
+
+  setCapturedBy(boulderId: number, slot: number): void {
+    this.capturedByBoulderId = boulderId;
+    this.captureSlot = slot;
+  }
+
+  releaseFromBoulder(groundX: number, groundY: number, groundZ: number, dirX: number, dirZ: number): void {
+    this.capturedByBoulderId = null;
+    this.x = groundX;
+    this.y = groundY;
+    this.z = groundZ;
+    this.fallYaw = Math.atan2(dirX, dirZ);
+  }
+
+  revive(field: SnowFieldSim, atX = this.spawnX, atZ = this.spawnZ, yaw = this.spawnYaw): void {
+    this.capturedByBoulderId = null;
+    this.knockedOut = false;
+    this.koTimer = 0;
+    this.celebrating = false;
+    this.cancelPacking();
+    this.setBuilding(false);
+    this.stopRolling(null, false);
+    this.stunLeft = 0;
+    this.hitsTaken = 0;
+    this.snowballs = this.maxSnowballs;
+    this.isChargingThrow = false;
+    this.chargeElapsed = 0;
+    this.hitFlashLeft = 0;
+    this.x = atX;
+    this.z = atZ;
+    this.y = field.sampleHeightBilinear(atX, atZ);
+    this.vx = 0;
+    this.vy = 0;
+    this.vz = 0;
+    this.yaw = yaw;
+    this.aimYaw = yaw;
+    this.grounded = true;
+  }
+
+  cancelPacking(): void {
+    this.packsThisHold = 0;
+    this.packing = false;
+    this.packProgressElapsed = 0;
+    this.packPatPlayed = false;
+  }
+
+  private setBuilding(on: boolean): void {
+    if (this.building === on) return;
+    if (on && (this.knockedOut || this.celebrating || this.packing || this.rolling || this.stunLeft > 0)) {
+      return;
+    }
+    this.building = on;
+    this.wallPulseAccum = on ? this.wallPulseInterval : 0;
+  }
+
+  private startPacking(emit: (ev: SimEvent) => void): void {
+    if (this.packing || this.rolling || this.stunLeft > 0 || this.knockedOut || this.celebrating || this.snowballs >= this.maxSnowballs) {
+      return;
+    }
+    this.setBuilding(false);
+    const chain = Math.min(this.packsThisHold, 4);
+    this.currentPackTime = this.packTime * Math.pow(this.packChainSpeedup, chain);
+    this.packing = true;
+    this.packProgressElapsed = 0;
+    this.packPatPlayed = false;
+    this.packStartCounter++;
+    emit({ type: 'pack_scoop', fighterId: this.id, x: this.x, y: this.y, z: this.z });
+  }
+
+  private startRolling(): void {
+    if (this.rolling || this.knockedOut || this.celebrating || this.stunLeft > 0) return;
+    this.cancelPacking();
+    this.setBuilding(false);
+    this.isChargingThrow = false;
+    this.chargeElapsed = 0;
+    this.rolling = true;
+    this.rollRadius = this.minRollRadius;
+    this.rollDist = 0;
+    this.rollElapsed = 0;
+    this.rollCarveAccum = 0;
+    this.lastRollX = this.x;
+    this.lastRollZ = this.z;
+    // Sync aimYaw to current yaw so tank steering starts seamlessly from body facing
+    this.aimYaw = this.yaw;
+  }
+
+  stopRolling(field: SnowFieldSim | null, dropPile: boolean): void {
+    if (!this.rolling) return;
+    if (dropPile && field) {
+      const ball = this.getRollBallPosition();
+      const margin = field.halfExtent - 0.35;
+      const dx = clamp(ball.x, -margin, margin);
+      const dz = clamp(ball.z, -margin, margin);
+      field.depositBurst(dx, dz, this.rollRadius);
+    }
+    this.rolling = false;
+    this.rollRadius = 0;
+  }
+
+  step(dt: number, input: FighterInput, field: SnowFieldSim, cb: StepCallbacks): void {
+    if (this.hitFlashLeft > 0) {
+      this.hitFlashLeft = Math.max(0, this.hitFlashLeft - dt);
+    }
+
+    if (this.knockedOut) {
+      if (this.capturedByBoulderId === null) {
+        this.koTimer += dt;
+      }
+      this.prevThrowHeld = input.throwHeld;
+      this.prevRollHeld = input.rollHeld;
+      this.prevJumpPressed = input.jumpPressed;
+      return;
+    }
+
+    if (this.stunLeft > 0) {
+      this.stunLeft = Math.max(0, this.stunLeft - dt);
+    }
+
+    // 1) Rolling start / release edges
+    if (input.rollHeld && !this.prevRollHeld) {
+      this.startRolling();
+    } else if (!input.rollHeld && this.prevRollHeld) {
+      this.stopRolling(field, true);
+    }
+    this.prevRollHeld = input.rollHeld;
+
+    // 2) Aim yaw update (tank steering when rolling; pointer/stick aim otherwise)
+    if (!this.rolling && !this.celebrating && this.stunLeft <= 0 && input.hasAim) {
+      this.aimYaw = input.aimYaw;
+    }
+
+    // 3) Build edge & pulses (E / RB)
+    const canBuild = input.buildHeld && !this.rolling && !this.celebrating && !this.packing && this.stunLeft <= 0;
+    this.setBuilding(canBuild);
+    if (this.building) {
+      this.wallPulseAccum += dt;
+      while (this.wallPulseAccum >= this.wallPulseInterval) {
+        this.wallPulseAccum -= this.wallPulseInterval;
+        const fwdX = Math.sin(this.aimYaw);
+        const fwdZ = Math.cos(this.aimYaw);
+        const acrossX = -fwdZ;
+        const acrossZ = fwdX;
+        const cx = this.x + fwdX * this.wallDistance;
+        const cz = this.z + fwdZ * this.wallDistance;
+        field.raiseWall(
+          cx - acrossX * this.wallHalfLength,
+          cz - acrossZ * this.wallHalfLength,
+          cx + acrossX * this.wallHalfLength,
+          cz + acrossZ * this.wallHalfLength,
+          this.wallHalfThickness,
+          this.wallEdge,
+          this.wallHeight,
+          this.wallHeight * this.wallPulseRise,
+          1
+        );
+        this.wallPulseCount++;
+        cb.emit({ type: 'wall_pulse', fighterId: this.id, x: this.x, y: this.y, z: this.z });
+      }
+    }
+
+    // 4) Pack hold / chain (Q / LB / X)
+    if (input.packHeld && !this.rolling && !this.celebrating && this.stunLeft <= 0) {
+      if (!this.packing && this.snowballs < this.maxSnowballs) {
+        this.startPacking(cb.emit);
+      }
+    } else if (!input.packHeld) {
+      this.packsThisHold = 0;
+    }
+
+    if (this.packing) {
+      this.packProgressElapsed += dt;
+      if (!this.packPatPlayed && this.packProgressElapsed >= this.currentPackTime * 0.55) {
+        this.packPatPlayed = true;
+        cb.emit({ type: 'pack_pat', fighterId: this.id, x: this.x, y: this.y, z: this.z });
+      }
+      if (this.packProgressElapsed >= this.currentPackTime) {
+        const fwdX = Math.sin(this.aimYaw);
+        const fwdZ = Math.cos(this.aimYaw);
+        field.carveSafe(
+          this.x - fwdX * this.digForwardOffset,
+          this.z - fwdZ * this.digForwardOffset,
+          this.digRadius,
+          this.digDepth,
+          this.digMaxPitDepth
+        );
+        this.snowballs = Math.min(this.snowballs + 1, this.maxSnowballs);
+        this.packing = false;
+        this.packProgressElapsed = 0;
+        if (input.packHeld) {
+          this.packsThisHold++;
+          if (this.snowballs < this.maxSnowballs) {
+            this.startPacking(cb.emit);
+          }
+        } else {
+          this.packsThisHold = 0;
+        }
+      }
+    }
+
+    // 5) Throw / Boulder launch (LMB / RT)
+    if (input.throwHeld && !this.prevThrowHeld) {
+      if (this.rolling) {
+        const ball = this.getRollBallPosition();
+        const r = Math.max(this.rollRadius, this.minRollRadius);
+        const dirX = Math.sin(this.yaw);
+        const dirZ = Math.cos(this.yaw);
+        cb.spawnBoulder(this, ball.x, ball.y, ball.z, dirX, dirZ, r);
+        this.stopRolling(null, false);
+      } else if (!this.celebrating && this.stunLeft <= 0 && !this.packing && !this.building) {
+        this.isChargingThrow = true;
+        this.chargeElapsed = 0;
+      }
+    } else if (input.throwHeld && this.isChargingThrow) {
+      this.chargeElapsed += dt;
+    } else if (!input.throwHeld && this.prevThrowHeld && this.isChargingThrow) {
+      const wasWoundUp = this.isWindingUp();
+      const charge = wasWoundUp ? this.getThrowCharge() : HEATER_CHARGE;
+      this.isChargingThrow = false;
+      this.chargeElapsed = 0;
+      if (this.snowballs > 0 && !this.celebrating && this.stunLeft <= 0) {
+        this.snowballs--;
+        this.throwCount++;
+        this.lastThrowWasWoundUp = wasWoundUp;
+        const launch = this.computeThrow(field, charge);
+        cb.spawnSnowball(this, launch);
+        cb.emit({
+          type: 'throw',
+          fighterId: this.id,
+          x: launch.originX,
+          y: launch.originY,
+          z: launch.originZ,
+          wasWoundUp,
+        });
+      }
+    }
+    this.prevThrowHeld = input.throwHeld;
+
+    // 6) Tank rolling steering + forced momentum
+    let targetVx = 0;
+    let targetVz = 0;
+
+    if (this.rolling) {
+      this.rollWobbleTime += dt;
+      this.rollElapsed += dt;
+      const alpha = this.getRollFraction();
+      const turnRate = lerp(this.rollTurnRateDeg, this.rollTurnRateDeg * 0.6, alpha);
+      const speed01 = clamp(this.horizontalSpeed / Math.max(this.walkSpeed * 0.5, 0.01), 0, 1);
+      const wobbleDeg =
+        lerp(this.rollWobbleDeg * 0.35, this.rollWobbleDeg, alpha) *
+        speed01 *
+        (Math.sin(this.rollWobbleTime * 2.7) + 0.5 * Math.sin(this.rollWobbleTime * 6.1 + 1.3)) *
+        2.2;
+      // Right turn (turnInput > 0) decreases yaw around +Y in Three.js (+Z fwd, -X right)
+      this.aimYaw = wrapAngle(this.aimYaw - ((input.turnInput * turnRate + wobbleDeg) * Math.PI * dt) / 180);
+
+      const ramp = clamp(this.rollElapsed / Math.max(this.rollRampTime, 0.01), 0, 1);
+      const smoothRamp = ramp * ramp * (3 - 2 * ramp);
+      const moveScale = lerp(this.rollStartInput, 1.0, smoothRamp);
+      const speed = this.walkSpeed * this.rollTopSpeed * moveScale;
+      const fwdX = Math.sin(this.yaw);
+      const fwdZ = Math.cos(this.yaw);
+      targetVx = fwdX * speed;
+      targetVz = fwdZ * speed;
+    } else if (this.stunLeft > 0) {
+      // Dazed from roll crash: preserve knockback with mild air/ground damping
+      targetVx = this.vx * Math.exp(-3.0 * dt);
+      targetVz = this.vz * Math.exp(-3.0 * dt);
+    } else if (!this.packing && !this.building && !this.celebrating) {
+      const mLen = Math.hypot(input.moveX, input.moveZ);
+      if (mLen > 0.05) {
+        const scale = Math.min(1, mLen);
+        targetVx = (input.moveX / mLen) * this.walkSpeed * scale;
+        targetVz = (input.moveZ / mLen) * this.walkSpeed * scale;
+      }
+    }
+
+    // Rotate body toward aimYaw
+    if (!this.celebrating && this.stunLeft <= 0) {
+      const maxRotRate = ((this.rolling ? this.rollBodyTurnRateDeg : 1080) * Math.PI) / 180;
+      this.yaw = stepTowardsAngle(this.yaw, this.aimYaw, maxRotRate * dt);
+    }
+
+    // 7) Horizontal integration + snow-wall slope blocking
+    if (this.stunLeft > 0) {
+      this.vx = targetVx;
+      this.vz = targetVz;
+    } else {
+      const accel = this.grounded ? 18 : 6;
+      const blend = 1 - Math.exp(-accel * dt);
+      this.vx = lerp(this.vx, targetVx, blend);
+      this.vz = lerp(this.vz, targetVz, blend);
+    }
+
+    const prevX = this.x;
+    const prevZ = this.z;
+    let nextX = this.x + this.vx * dt;
+    let nextZ = this.z + this.vz * dt;
+
+    // Snow steepness slide against tall fort walls when grounded
+    if (this.grounded) {
+      const currH = field.sampleHeightBilinear(this.x, this.z);
+      const candH = field.sampleHeightBilinear(nextX, nextZ);
+      const moveDist = Math.hypot(nextX - this.x, nextZ - this.z);
+      if (candH - currH > this.maxStepHeight || (moveDist > 1e-4 && (candH - currH) / moveDist > 1.15 && candH > currH + 0.08)) {
+        // Compute local height gradient and project step tangent to contour
+        const eps = 0.18;
+        const gx = (field.sampleHeightBilinear(nextX + eps, nextZ) - field.sampleHeightBilinear(nextX - eps, nextZ)) / (2 * eps);
+        const gz = (field.sampleHeightBilinear(nextX, nextZ + eps) - field.sampleHeightBilinear(nextX, nextZ - eps)) / (2 * eps);
+        const gLen = Math.hypot(gx, gz);
+        if (gLen > 1e-4) {
+          const nx = gx / gLen;
+          const nz = gz / gLen;
+          const stepX = nextX - this.x;
+          const stepZ = nextZ - this.z;
+          const into = stepX * nx + stepZ * nz;
+          if (into > 0) {
+            const slideX = this.x + (stepX - nx * into);
+            const slideZ = this.z + (stepZ - nz * into);
+            if (field.sampleHeightBilinear(slideX, slideZ) <= currH + this.maxStepHeight) {
+              nextX = slideX;
+              nextZ = slideZ;
+            } else {
+              nextX = this.x;
+              nextZ = this.z;
+            }
+          }
+        }
+      }
+    }
+
+    const [clampedX, clampedZ] = clampToArena(nextX, nextZ, this.capsuleRadius);
+    this.x = clampedX;
+    this.z = clampedZ;
+
+    // 8) Vertical integration & jump + keepOnSnow
+    if (
+      input.jumpPressed &&
+      !this.prevJumpPressed &&
+      this.grounded &&
+      !this.packing &&
+      !this.building &&
+      !this.rolling &&
+      this.stunLeft <= 0 &&
+      !this.celebrating
+    ) {
+      this.vy = this.jumpVelocity;
+      this.grounded = false;
+    }
+    this.prevJumpPressed = input.jumpPressed;
+
+    if (!this.grounded) {
+      this.vy -= this.gravity * dt;
+    }
+    this.y += this.vy * dt;
+
+    const surfH = field.sampleHeightBilinear(this.x, this.z);
+    if (this.y <= surfH + 0.02 && this.vy <= 0) {
+      this.y = surfH;
+      this.vy = 0;
+      this.grounded = true;
+    } else if (this.grounded) {
+      const drop = this.y - surfH;
+      if (drop <= 0.18) {
+        this.y = surfH; // hug gentle slopes down
+      } else {
+        this.grounded = false;
+      }
+    }
+    if (this.y < surfH) {
+      this.y = surfH;
+      if (this.vy < 0) this.vy = 0;
+      this.grounded = true;
+    }
+
+    // 9) Roll growth, snow scoop & crash check
+    if (this.rolling) {
+      const d = Math.hypot(this.x - this.lastRollX, this.z - this.lastRollZ);
+      this.lastRollX = this.x;
+      this.lastRollZ = this.z;
+      if (d < 0.6) {
+        this.rollDist += d;
+        this.rollCarveAccum += d;
+        this.rollSpinRad += d / Math.max(this.rollRadius, 0.1);
+      }
+      this.rollRadius = lerp(this.minRollRadius, this.maxRollRadius, clamp(this.rollDist / this.rollDistToMax, 0, 1));
+      if (this.rollCarveAccum >= this.rollCarveEvery) {
+        this.rollCarveAccum = 0;
+        const ball = this.getRollBallPosition();
+        field.carveSafe(ball.x, ball.z, Math.max(this.rollRadius * 0.75, 0.32), -0.07, 0.16);
+      }
+      this.checkRollCrash(field, cb.emit);
+    }
+
+    // 10) Boot prints & footsteps
+    const movedXZ = Math.hypot(this.x - prevX, this.z - prevZ);
+    if (this.grounded && movedXZ > 1e-4 && this.horizontalSpeed > 0.6) {
+      this.stepDist += movedXZ;
+      const stride = clamp(computeStepLength(this.horizontalSpeed), 0.35, 1.3);
+      if (this.stepDist >= stride) {
+        this.stepDist = 0;
+        const isLeft = this.nextFootLeft;
+        this.nextFootLeft = !this.nextFootLeft;
+        const moveDx = this.x - prevX;
+        const moveDz = this.z - prevZ;
+        const mLen = Math.hypot(moveDx, moveDz) || 1;
+        const mx = moveDx / mLen;
+        const mz = moveDz / mLen;
+        const rightX = -mz;
+        const rightZ = mx;
+        const spread = isLeft ? -0.11 : 0.11;
+        const fx = this.x + rightX * spread;
+        const fz = this.z + rightZ * spread;
+        cb.emit({
+          type: 'footstep',
+          fighterId: this.id,
+          x: fx,
+          y: field.sampleHeightBilinear(fx, fz),
+          z: fz,
+          moveYaw: Math.atan2(mz, mx),
+          isLeft,
+          isLocalHuman: this.isHuman,
+        });
+      }
+    } else if (this.horizontalSpeed <= 0.6) {
+      this.stepDist = 0.6;
+    }
+  }
+
+  private checkRollCrash(field: SnowFieldSim, emit: (ev: SimEvent) => void): void {
+    if (!this.rolling) return;
+    const ball = this.getRollBallPosition();
+    const r = Math.max(this.rollRadius, this.minRollRadius);
+    const fwdX = Math.sin(this.yaw);
+    const fwdZ = Math.cos(this.yaw);
+    const rightX = -fwdZ;
+    const rightZ = fwdX;
+
+    let hit = Math.abs(ball.x) + r > ARENA_HARD_EDGE || Math.abs(ball.z) + r > ARENA_HARD_EDGE;
+    let hitMound = false;
+
+    if (!hit) {
+      const bottomY = ball.y - r;
+      const limit = Math.max(this.rollMoundMin, this.rollMoundFrac * r);
+      const probes: Array<[number, number]> = [
+        [ball.x + fwdX * r * 0.9, ball.z + fwdZ * r * 0.9],
+        [ball.x + fwdX * r * 0.6 + rightX * r * 0.6, ball.z + fwdZ * r * 0.6 + rightZ * r * 0.6],
+        [ball.x + fwdX * r * 0.6 - rightX * r * 0.6, ball.z + fwdZ * r * 0.6 - rightZ * r * 0.6],
+      ];
+      for (const [px, pz] of probes) {
+        const rise = field.sampleHeightBilinear(px, pz) - bottomY;
+        if (rise > limit) {
+          hit = true;
+          hitMound = true;
+          break;
+        }
+      }
+    }
+
+    if (!hit && hitsTownObstacle(ball.x, ball.z, r * 0.85).hit) {
+      hit = true;
+    }
+
+    if (!hit) return;
+
+    const margin = field.halfExtent - 0.35;
+    const dx = clamp(ball.x + fwdX * (hitMound ? r * 0.8 : -r * 0.2), -margin, margin);
+    const dz = clamp(ball.z + fwdZ * (hitMound ? r * 0.8 : -r * 0.2), -margin, margin);
+    field.depositBurst(dx, dz, r);
+    emit({
+      type: 'hit_snow',
+      x: ball.x,
+      y: ball.y,
+      z: ball.z,
+      dirX: -fwdX,
+      dirZ: -fwdZ,
+    });
+    emit({
+      type: 'burst',
+      x: ball.x,
+      y: ball.y,
+      z: ball.z,
+      radius: r,
+      awayX: -fwdX,
+      awayZ: -fwdZ,
+    });
+
+    this.rolling = false;
+    this.rollRadius = 0;
+    this.stunLeft = this.stunTime;
+    this.isChargingThrow = false;
+    this.vx = -fwdX * 3.8;
+    this.vz = -fwdZ * 3.8;
+    this.vy = 2.6;
+    this.grounded = false;
+  }
+}
+
+/**
+ * Predicts ballistic flight polyline for trajectory preview dots (matches SnowballSim physics & collision).
+ */
+export function predictThrowPath(
+  field: SnowFieldSim,
+  fighters: readonly FighterSim[],
+  thrower: FighterSim,
+  charge: number,
+  maxLength = 100
+): Array<{ x: number; y: number; z: number }> {
+  const launch = thrower.computeThrow(field, charge);
+  const pts: Array<{ x: number; y: number; z: number }> = [{ x: launch.originX, y: launch.originY, z: launch.originZ }];
+
+  let px = launch.originX;
+  let py = launch.originY;
+  let pz = launch.originZ;
+  let vx = launch.velX;
+  let vy = launch.velY;
+  let vz = launch.velZ;
+  const dt = 1 / 30;
+  const g = thrower.gravity;
+  const r = 0.18;
+  let walked = 0;
+
+  for (let step = 0; step < 150 && walked < maxLength; step++) {
+    const nx = px + vx * dt;
+    const ny = py + vy * dt - 0.5 * g * dt * dt;
+    const nz = pz + vz * dt;
+    vy -= g * dt;
+    walked += Math.hypot(nx - px, ny - py, nz - pz);
+    px = nx;
+    py = ny;
+    pz = nz;
+
+    // Enemy hit check
+    let hit = false;
+    for (const f of fighters) {
+      if (f.id === thrower.id || f.knockedOut) continue;
+      if (Math.hypot(px - f.x, pz - f.z) <= r + f.capsuleRadius && py >= f.y - 0.1 && py <= f.y + f.capsuleHeight) {
+        hit = true;
+        break;
+      }
+    }
+
+    if (!hit && Math.abs(px) <= field.halfExtent && Math.abs(pz) <= field.halfExtent) {
+      if (py - r <= field.sampleHeightBilinear(px, pz)) {
+        hit = true;
+      }
+    } else if (!hit && py - r <= 0.1) {
+      hit = true;
+    }
+
+    if (!hit && hitsTownObstacle(px, pz, r).hit && py < 3.2) {
+      hit = true;
+    }
+
+    pts.push({ x: px, y: py, z: pz });
+    if (hit) break;
+  }
+
+  return pts;
+}

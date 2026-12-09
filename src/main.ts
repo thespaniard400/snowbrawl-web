@@ -1,13 +1,19 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { ARENA_CAM, TOWN } from './sim/coords';
+import { GameWorld } from './sim/gameWorld';
 import { SnowFieldSim } from './sim/snowField';
 import { SnowFieldMesh } from './render/snowFieldMesh';
 import { loadTownMaterials } from './render/townMaterials';
 import { buildTownScene } from './render/townScene';
 import { TimeOfDayRig } from './render/timeOfDay';
 import { MayaCameraController } from './render/mayaCamera';
+import { KidRig, loadKidTemplate } from './render/kidRig';
+import { ProjectileRenderer } from './render/projectileRenderer';
+import { InputManager } from './input/inputManager';
+import { SfxEngine } from './audio/sfxEngine';
 import { LightingPanel } from './ui/lightingPanel';
+import { GameHud, PlayMode } from './ui/gameHud';
 
 function computeResponsiveVerticalFovDeg(aspect: number): number {
   const halfH = Math.tan(THREE.MathUtils.degToRad(ARENA_CAM.hFovDeg * 0.5));
@@ -29,7 +35,6 @@ function hideLoading(): void {
 
 function runDemoSetup(demo: string | null, sim: SnowFieldSim, snowMesh: SnowFieldMesh): void {
   if (demo === 'fort') {
-    // Straight wall, curved bank, and intersecting ridge matching -FortDemo
     for (let s = 0; s < 8; s++) {
       sim.raiseWall(-3.5, 2.0, -0.5, 2.0, 0.2, 0.26, 2.4, 0.35, 1);
       sim.raiseWall(2.0, 1.0, 4.5, 2.8, 0.2, 0.26, 2.4, 0.35, 1);
@@ -37,7 +42,6 @@ function runDemoSetup(demo: string | null, sim: SnowFieldSim, snowMesh: SnowFiel
     }
     sim.carveSafe(-2.0, 0.5, 0.8, -0.22, 0.28);
     sim.applyBrush(0.5, -3.0, 1.4, 0.55);
-    // Walk trail of alternating boot prints across the square
     let left = true;
     for (let i = 0; i < 12; i++) {
       const t = i / 11;
@@ -52,7 +56,6 @@ function runDemoSetup(demo: string | null, sim: SnowFieldSim, snowMesh: SnowFiel
       sim.carveSafe(-1.5 + k * 0.4, 0, 0.8, -0.22, 0.28);
     }
   } else if (demo === 'edge') {
-    // Stress-test perimeter skirt (south & west edges) + 45-deg diagonal ridge
     for (let s = 0; s < 7; s++) {
       sim.raiseWall(-5.0, -TOWN.F + 0.2, 5.0, -TOWN.F + 0.2, 0.28, 0.45, 2.4, 0.45, 2);
       sim.raiseWall(-TOWN.F + 0.2, -5.0, -TOWN.F + 0.2, 5.0, 0.28, 0.45, 2.4, 0.45, 2);
@@ -67,6 +70,7 @@ async function main(): Promise<void> {
   const params = new URLSearchParams(window.location.search);
   const demoMode = params.get('demo');
   const initialTod = Number(params.get('tod') ?? '0');
+  const initialCoop = params.get('coop') === '1';
 
   const app = document.getElementById('app')!;
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -92,14 +96,29 @@ async function main(): Promise<void> {
   const mayaCam = new MayaCameraController(camera, renderer.domElement);
 
   setLoading(0.1, 'Preparing deformable snow field…');
-  const sim = new SnowFieldSim();
+  const world = new GameWorld();
+  world.setCoopMode(initialCoop);
+  const sim = world.field;
   const snowMesh = new SnowFieldMesh(sim);
   scene.add(snowMesh.mesh);
 
-  setLoading(0.2, 'Loading materials & textures…');
+  setLoading(0.2, 'Loading materials, town & kid rig…');
   const bank = await loadTownMaterials();
-  const town = await buildTownScene(bank, snowMesh.decals.texture, (msg, frac) => setLoading(frac, msg));
+  const [town, kidTemplate] = await Promise.all([
+    buildTownScene(bank, snowMesh.decals.texture, (msg, frac) => setLoading(frac, msg)),
+    loadKidTemplate(),
+  ]);
   scene.add(town.group);
+
+  const kidRigs = new Map<string, KidRig>();
+  for (const f of world.fighters) {
+    const rig = new KidRig(f.id, f.team, kidTemplate);
+    scene.add(rig.root);
+    kidRigs.set(f.id, rig);
+  }
+
+  const projectileRenderer = new ProjectileRenderer();
+  scene.add(projectileRenderer.group);
 
   const useBloom = params.get('bloom') === '1';
   const tod = new TimeOfDayRig(renderer, scene, camera, bank, useBloom);
@@ -111,39 +130,47 @@ async function main(): Promise<void> {
   setLoading(1, 'Ready!');
   hideLoading();
 
-  // Interactive Phase 1 sculpting sandbox on the snow field
-  const raycaster = new THREE.Raycaster();
-  const pointer = new THREE.Vector2();
-  let dragMode: 'none' | 'wall' | 'dig' | 'mound' = 'none';
+  const sfx = new SfxEngine();
+  const inputMgr = new InputManager(camera, renderer.domElement, mayaCam);
+  inputMgr.coopMode = initialCoop;
+  inputMgr.onFirstInteraction = () => sfx.unlock();
+
+  let currentMode: PlayMode = params.get('mode') === 'sculpt' ? 'sculpt' : 'play';
+  inputMgr.enabled = currentMode === 'play';
+
+  // Optional Sculpt mode mouse editing
+  const sculptRaycaster = new THREE.Raycaster();
+  const sculptPointer = new THREE.Vector2();
+  const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  const planeHit = new THREE.Vector3();
+  let sculptDrag: 'none' | 'wall' | 'dig' | 'mound' = 'none';
   let lastWallPos: THREE.Vector3 | null = null;
   let lastStepPos: THREE.Vector3 | null = null;
   let stepLeft = true;
 
-  const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-  const planeHit = new THREE.Vector3();
-
   const hitSnow = (ev: PointerEvent): THREE.Vector3 | null => {
     const rect = renderer.domElement.getBoundingClientRect();
-    pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
-    pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
-    raycaster.setFromCamera(pointer, camera);
-    if (!raycaster.ray.intersectPlane(groundPlane, planeHit)) return null;
+    sculptPointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+    sculptPointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+    sculptRaycaster.setFromCamera(sculptPointer, camera);
+    if (!sculptRaycaster.ray.intersectPlane(groundPlane, planeHit)) return null;
     if (Math.abs(planeHit.x) > TOWN.F || Math.abs(planeHit.z) > TOWN.F) return null;
     return planeHit.clone();
   };
 
   renderer.domElement.addEventListener('pointerdown', (ev) => {
+    if (currentMode !== 'sculpt' || ev.target !== renderer.domElement) return;
     if (mayaCam.isNavigating() || ev.altKey || ev.button === 1) return;
     const p = hitSnow(ev);
     if (!p) return;
     if (ev.button === 2) {
-      dragMode = 'dig';
+      sculptDrag = 'dig';
       sim.carveSafe(p.x, p.z, 0.8, -0.22, 0.28);
     } else if (ev.button === 0 && ev.shiftKey) {
-      dragMode = 'mound';
+      sculptDrag = 'mound';
       sim.applyBrush(p.x, p.z, 1.15, 0.35);
     } else if (ev.button === 0) {
-      dragMode = 'wall';
+      sculptDrag = 'wall';
       lastWallPos = p.clone();
       sim.raiseWall(p.x - 0.25, p.z, p.x + 0.25, p.z, 0.26, 0.42, 2.4, 0.45, 2);
     }
@@ -151,22 +178,20 @@ async function main(): Promise<void> {
   });
 
   renderer.domElement.addEventListener('pointermove', (ev) => {
-    if (mayaCam.isNavigating() || dragMode === 'none') return;
+    if (currentMode !== 'sculpt' || mayaCam.isNavigating() || sculptDrag === 'none') return;
     const p = hitSnow(ev);
     if (!p) return;
-
-    if (dragMode === 'wall' && lastWallPos) {
+    if (sculptDrag === 'wall' && lastWallPos) {
       if (p.distanceTo(lastWallPos) > 0.08) {
         sim.raiseWall(lastWallPos.x, lastWallPos.z, p.x, p.z, 0.26, 0.42, 2.4, 0.45, 2);
         lastWallPos.copy(p);
       }
-    } else if (dragMode === 'dig') {
+    } else if (sculptDrag === 'dig') {
       sim.carveSafe(p.x, p.z, 0.8, -0.14, 0.28);
-    } else if (dragMode === 'mound') {
+    } else if (sculptDrag === 'mound') {
       sim.applyBrush(p.x, p.z, 1.0, 0.12);
     }
-
-    if (dragMode !== 'wall' && lastStepPos && p.distanceTo(lastStepPos) > 0.55) {
+    if (sculptDrag !== 'wall' && lastStepPos && p.distanceTo(lastStepPos) > 0.55) {
       const yaw = Math.atan2(p.z - lastStepPos.z, p.x - lastStepPos.x);
       snowMesh.decals.stampBootPrint(p.x, p.z, yaw, stepLeft);
       stepLeft = !stepLeft;
@@ -175,38 +200,46 @@ async function main(): Promise<void> {
   });
 
   window.addEventListener('pointerup', () => {
-    dragMode = 'none';
+    sculptDrag = 'none';
     lastWallPos = null;
   });
 
-  // Minimal HUD + Right-hand Sun & Environment Inspector
-  const hud = document.getElementById('hud')!;
-  hud.innerHTML = `
-    <div class="hud-panel">
-      <div class="hud-header">
-        <span class="hud-title">Snowbrawl (Phase 1)</span>
-        <span class="hud-stats" id="hud-stats">-- fps</span>
-      </div>
-      <div class="hud-controls">
-        <b>Sculpt:</b> LMB wall · RMB dig · Shift+LMB mound<br>
-        <b>Maya Nav:</b> Alt+LMB tumble · Alt+MMB pan<br>
-        Alt+RMB/Wheel dolly · <b>F</b> frame · <b>C</b> reset cam
-      </div>
-      <div class="hud-row">
-        <button class="hud-btn" id="btn-cam">Reset Cam (C)</button>
-        <button class="hud-btn" id="btn-reset">Reset Snow (R)</button>
-      </div>
-    </div>
-  `;
-
-  const lightingPanel = new LightingPanel(hud, tod, [snowMesh.uniforms, town.townSnowUniforms]);
-
-  document.getElementById('btn-cam')?.addEventListener('click', () => mayaCam.resetToArenaCam());
-  document.getElementById('btn-reset')?.addEventListener('click', () => {
-    sim.resetField();
+  // HUD + collapsed Sun & Environment panel
+  const hudRoot = document.getElementById('hud')!;
+  const setMode = (mode: PlayMode): void => {
+    currentMode = mode;
+    inputMgr.enabled = mode === 'play';
+    sculptDrag = 'none';
+    gameHud.setMode(mode);
+  };
+  const setCoop = (coop: boolean): void => {
+    world.setCoopMode(coop);
+    inputMgr.coopMode = coop;
+    gameHud.setCoop(coop);
+  };
+  const resetSnowAndDecals = (): void => {
+    world.resetAll();
     snowMesh.decals.clear();
     snowMesh.sync();
+  };
+
+  const gameHud = new GameHud(hudRoot, {
+    onModeChange: setMode,
+    onCoopChange: setCoop,
+    onResetSnow: resetSnowAndDecals,
+    onRevive: () => world.reviveAll(),
+    onResetCam: () => mayaCam.resetToArenaCam(),
+    onToggleMute: () => {
+      sfx.unlock();
+      sfx.setMuted(!sfx.muted);
+      gameHud.setMuted(sfx.muted);
+    },
   });
+  gameHud.setMode(currentMode);
+  gameHud.setCoop(initialCoop);
+
+  const lightingPanel = new LightingPanel(hudRoot, tod, [snowMesh.uniforms, town.townSnowUniforms]);
+  lightingPanel.setCollapsed(true);
 
   window.addEventListener('keydown', (e) => {
     const tag = (e.target as HTMLElement | null)?.tagName;
@@ -228,9 +261,11 @@ async function main(): Promise<void> {
     } else if (e.key === 'l' || e.key === 'L') {
       lightingPanel.setCollapsed(!lightingPanel.isCollapsed());
     } else if (e.key === 'r' || e.key === 'R') {
-      sim.resetField();
-      snowMesh.decals.clear();
-      snowMesh.sync();
+      resetSnowAndDecals();
+    } else if (e.key === 'm' || e.key === 'M') {
+      sfx.unlock();
+      sfx.setMuted(!sfx.muted);
+      gameHud.setMuted(sfx.muted);
     }
   });
 
@@ -244,14 +279,19 @@ async function main(): Promise<void> {
     tod.resize(w, h);
   });
 
-  // Expose debug handle for deterministic verification
+  // Expose debug handle for deterministic inspection & automated verification
   (window as unknown as Record<string, unknown>).__snowbrawl = {
+    world,
     sim,
     snowMesh,
     tod,
     camera,
     mayaCam,
     lightingPanel,
+    kidRigs,
+    projectileRenderer,
+    setMode,
+    setCoop,
     setTod: (t: number) => {
       tod.setClock(t);
       lightingPanel.syncFromModel();
@@ -266,23 +306,73 @@ async function main(): Promise<void> {
   let lastTime = performance.now();
   let fpsAccum = 0;
   let fpsFrames = 0;
-  const statsEl = document.getElementById('hud-stats');
 
   const tick = (now: number): void => {
     requestAnimationFrame(tick);
-    const dt = Math.min((now - lastTime) / 1000, 0.1);
+    const dt = Math.min((now - lastTime) / 1000, 0.05);
     lastTime = now;
 
+    // 1) Sample inputs and advance authoritative gameplay sim
+    const inputs = inputMgr.sample(world.fighters);
+    world.step(dt, inputs);
+
+    // 2) Dispatch simulation events to boot decals, burst VFX, and Web Audio SFX
+    for (const ev of world.drainEvents()) {
+      switch (ev.type) {
+        case 'footstep':
+          snowMesh.decals.stampBootPrint(ev.x, ev.z, ev.moveYaw, ev.isLeft);
+          sfx.playAt('Footstep', ev.x, ev.y, ev.z, camera, ev.isLocalHuman ? 0.5 : 0.22, 1.0, 0.1);
+          break;
+        case 'throw':
+          sfx.playAt('Throw', ev.x, ev.y, ev.z, camera, 0.7, 1.0, 0.1);
+          break;
+        case 'pack_scoop':
+          sfx.playAt('Pack', ev.x, ev.y, ev.z, camera, 0.3, 1.05, 0.06);
+          break;
+        case 'pack_pat':
+          sfx.playAt('Pack', ev.x, ev.y, ev.z, camera, 0.24, 0.9, 0.06);
+          break;
+        case 'wall_pulse':
+          sfx.playAt('Pack', ev.x, ev.y, ev.z, camera, 0.4, 0.85, 0.12);
+          break;
+        case 'hit_kid':
+          sfx.playAt('HitKid', ev.x, ev.y, ev.z, camera, 0.9, 1.0, 0.08);
+          break;
+        case 'hit_snow':
+          sfx.playAt('HitSnow', ev.x, ev.y, ev.z, camera, 0.5, 1.0, 0.12);
+          break;
+        case 'burst':
+          projectileRenderer.spawnBurst(
+            ev.x,
+            ev.y,
+            ev.z,
+            ev.radius,
+            ev.awayX,
+            ev.awayZ,
+            ev.chunks ?? 20,
+            ev.speedScale ?? 1.0,
+            ev.life ?? 0.7
+          );
+          break;
+      }
+    }
+
+    // 3) Sync visuals (projectiles & boulders before kids so swallowed kids lock to boulder spin)
+    projectileRenderer.sync(world, dt, currentMode === 'play');
+    for (const f of world.fighters) {
+      kidRigs.get(f.id)?.sync(f, dt, projectileRenderer.boulderTransforms);
+    }
     snowMesh.sync();
-    town.testKidMixer?.update(dt);
+
+    gameHud.updateFighters(world.getFighter('p1'), world.getFighter('p2'));
+    gameHud.updatePadBadge(inputMgr.getConnectedGamepadCount(), inputMgr.isGamepadActiveForP1(), world.coopMode);
 
     tod.render();
 
     fpsAccum += dt;
     fpsFrames++;
-    if (fpsAccum >= 0.5 && statsEl) {
-      const fps = Math.round(fpsFrames / fpsAccum);
-      statsEl.textContent = `${fps} fps · ${renderer.info.render.calls} draws`;
+    if (fpsAccum >= 0.5) {
+      gameHud.updateStats(Math.round(fpsFrames / fpsAccum), renderer.info.render.calls);
       fpsAccum = 0;
       fpsFrames = 0;
     }
