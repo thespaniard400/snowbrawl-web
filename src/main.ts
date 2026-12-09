@@ -207,14 +207,21 @@ async function main(): Promise<void> {
         <button class="hud-btn" id="btn-cam">Cam: Arena</button>
         <button class="hud-btn" id="btn-reset">Reset Snow</button>
       </div>
+      <div class="hud-row" style="margin-top: 8px; align-items: center;">
+        <span style="font-size: 11px; color: #94a3b8;">Sun</span>
+        <input id="tod-slider" type="range" min="0" max="2" step="0.02" value="0" style="flex: 1; accent-color: #e8a25c; cursor: pointer;" />
+      </div>
     </div>
   `;
 
+  const todSlider = document.getElementById('tod-slider') as HTMLInputElement | null;
   const syncButtons = (): void => {
-    const cur = Math.round(tod.getClock());
+    const t = tod.getClock();
+    const cur = Math.round(t);
     hud.querySelectorAll<HTMLButtonElement>('[data-tod]').forEach((btn) => {
       btn.classList.toggle('active', Number(btn.dataset.tod) === cur);
     });
+    if (todSlider) todSlider.value = t.toFixed(2);
     const camBtn = document.getElementById('btn-cam');
     if (camBtn) {
       camBtn.textContent = orbit.enabled ? 'Cam: Orbit' : 'Cam: Arena';
@@ -222,6 +229,11 @@ async function main(): Promise<void> {
     }
   };
   syncButtons();
+
+  todSlider?.addEventListener('input', () => {
+    tod.setClock(Number(todSlider.value));
+    syncButtons();
+  });
 
   hud.querySelectorAll<HTMLButtonElement>('[data-tod]').forEach((btn) => {
     btn.addEventListener('click', () => {

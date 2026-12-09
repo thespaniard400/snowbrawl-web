@@ -7,8 +7,8 @@ import { TOWN } from '../sim/coords';
 import { TownMaterialBank } from './townMaterials';
 
 export interface TodKey {
-  sunPitchDeg: number;
-  sunYawDeg: number;
+  sunElevDeg: number;
+  sunAzimDeg: number; // 0 = East (screen-right -X), 90 = South (-Z), 180 = West (screen-left +X)
   sunColor: THREE.Color;
   sunIntensity: number;
   skyColor: THREE.Color;
@@ -25,10 +25,10 @@ export interface TodKey {
 }
 
 const KEYS: TodKey[] = [
-  // 0: Day (concept_target_day)
+  // 0: Day — sun in the East (screen-right), centered slightly South on the field
   {
-    sunPitchDeg: -30,
-    sunYawDeg: 78,
+    sunElevDeg: 42,
+    sunAzimDeg: 28,
     sunColor: new THREE.Color(1.0, 0.88, 0.76),
     sunIntensity: 2.4,
     skyColor: new THREE.Color(0.7, 0.81, 1.0),
@@ -43,10 +43,10 @@ const KEYS: TodKey[] = [
     spillIntensity: 0,
     windowGlow: 0.2,
   },
-  // 1: Evening (concept_target_evening)
+  // 1: Evening — setting sun in the West (screen-left), centered slightly South on the field
   {
-    sunPitchDeg: -24,
-    sunYawDeg: 72,
+    sunElevDeg: 20,
+    sunAzimDeg: 156,
     sunColor: new THREE.Color(1.0, 0.56, 0.36),
     sunIntensity: 2.15,
     skyColor: new THREE.Color(0.58, 0.54, 0.92),
@@ -61,10 +61,10 @@ const KEYS: TodKey[] = [
     spillIntensity: 10,
     windowGlow: 1.4,
   },
-  // 2: Night (concept_target_night)
+  // 2: Night — high cool moon from South-West
   {
-    sunPitchDeg: -52,
-    sunYawDeg: 60,
+    sunElevDeg: 52,
+    sunAzimDeg: 125,
     sunColor: new THREE.Color(0.45, 0.62, 1.0),
     sunIntensity: 0.42,
     skyColor: new THREE.Color(0.18, 0.28, 0.58),
@@ -112,12 +112,12 @@ export class TimeOfDayRig {
     this.sun = new THREE.DirectionalLight(0xffc491, 2.8);
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
-    this.sun.shadow.camera.left = -26;
-    this.sun.shadow.camera.right = 26;
-    this.sun.shadow.camera.top = 26;
-    this.sun.shadow.camera.bottom = -26;
+    this.sun.shadow.camera.left = -28;
+    this.sun.shadow.camera.right = 28;
+    this.sun.shadow.camera.top = 28;
+    this.sun.shadow.camera.bottom = -28;
     this.sun.shadow.camera.near = 1;
-    this.sun.shadow.camera.far = 130;
+    this.sun.shadow.camera.far = 140;
     this.sun.shadow.bias = -0.0005;
     this.sun.shadow.normalBias = 0.025;
     scene.add(this.sun);
@@ -197,14 +197,14 @@ export class TimeOfDayRig {
     const a = KEYS[i0];
     const b = KEYS[i1];
 
-    const pitch = THREE.MathUtils.degToRad(THREE.MathUtils.lerp(a.sunPitchDeg, b.sunPitchDeg, u));
-    const yaw = THREE.MathUtils.degToRad(THREE.MathUtils.lerp(a.sunYawDeg, b.sunYawDeg, u));
-    // Direction from sun -> origin in Y-up
+    const elev = THREE.MathUtils.degToRad(THREE.MathUtils.lerp(a.sunElevDeg, b.sunElevDeg, u));
+    const azim = THREE.MathUtils.degToRad(THREE.MathUtils.lerp(a.sunAzimDeg, b.sunAzimDeg, u));
+    // Sky position in Y-up: azim 0 = East (-X, screen-right), 90 = South (-Z), 180 = West (+X, screen-left)
     const dist = 60;
-    const cosP = Math.cos(pitch);
-    const sx = Math.cos(yaw) * cosP * dist;
-    const sz = Math.sin(yaw) * cosP * dist;
-    const sy = Math.sin(-pitch) * dist;
+    const cosE = Math.cos(elev);
+    const sx = -Math.cos(azim) * cosE * dist;
+    const sy = Math.sin(elev) * dist;
+    const sz = -Math.sin(azim) * cosE * dist;
     this.sun.position.set(sx, sy, sz);
     this.sun.color.copy(a.sunColor).lerp(b.sunColor, u);
     this.sun.intensity = THREE.MathUtils.lerp(a.sunIntensity, b.sunIntensity, u);
