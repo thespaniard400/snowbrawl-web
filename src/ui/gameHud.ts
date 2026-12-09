@@ -1,21 +1,29 @@
 import { FighterSim } from '../sim/fighter';
+import { GameWorld } from '../sim/gameWorld';
+import { SnowMenuWordId } from '../sim/snowMenu';
 
-export type PlayMode = 'play' | 'sculpt';
+export type PlayToolMode = 'play' | 'sculpt';
 
 export interface GameHudCallbacks {
-  onModeChange: (mode: PlayMode) => void;
+  onToolModeChange: (mode: PlayToolMode) => void;
   onCoopChange: (coop: boolean) => void;
+  onSelectMenuWord: (word: SnowMenuWordId) => void;
+  onReturnToMenu: () => void;
+  onNextRound: () => void;
   onResetSnow: () => void;
   onRevive: () => void;
   onResetCam: () => void;
   onToggleMute: () => void;
 }
 
+const TOD_NAMES = ['DAY', 'EVENING', 'NIGHT'] as const;
+
 /**
- * Top-left control/mode bar and bottom player status cards (HP pips, snowball pips,
- * pack progress bar, roll size bar, and KO/stun/swallow status badges).
+ * Full Phase 3 HUD: top-left compact control bar, top-center Best-of-3 scoreboard,
+ * round/match banner, snow start menu quick prompt, and bottom player status cards.
  */
 export class GameHud {
+  private readonly topPanel: HTMLElement;
   private readonly statsEl: HTMLElement;
   private readonly legendEl: HTMLElement;
   private readonly padBadgeEl: HTMLElement;
@@ -26,13 +34,35 @@ export class GameHud {
   private readonly btnMute: HTMLButtonElement;
   private readonly cardsWrap: HTMLElement;
 
+  private readonly scoreboardEl: HTMLElement;
+  private readonly sbRedScoreEl: HTMLElement;
+  private readonly sbBlueScoreEl: HTMLElement;
+  private readonly sbRoundEl: HTMLElement;
+  private readonly sbClockEl: HTMLElement;
+  private readonly sbRedDots: HTMLElement[];
+  private readonly sbBlueDots: HTMLElement[];
+
+  private readonly bannerEl: HTMLElement;
+  private readonly bannerTitleEl: HTMLElement;
+  private readonly bannerSubEl: HTMLElement;
+  private readonly btnNextRound: HTMLButtonElement;
+  private readonly btnPlayAgain: HTMLButtonElement;
+  private readonly btnBannerMenu: HTMLButtonElement;
+
+  private readonly menuBarEl: HTMLElement;
+  private readonly menuPromptEl: HTMLElement;
+
   private readonly p1Els: PlayerCardEls;
   private readonly p2Els: PlayerCardEls;
+  private controlsHidden = false;
 
   constructor(hudRoot: HTMLElement, cb: GameHudCallbacks) {
-    const topPanel = document.createElement('div');
-    topPanel.className = 'hud-panel';
-    topPanel.innerHTML = `
+    this.topPanel = document.createElement('div');
+    this.topPanel.className = 'hud-panel';
+    for (const ev of ['mousedown', 'mouseup', 'pointerdown', 'wheel']) {
+      this.topPanel.addEventListener(ev, (e) => e.stopPropagation());
+    }
+    this.topPanel.innerHTML = `
       <div class="hud-header">
         <span class="hud-title">Snowbrawl</span>
         <span class="hud-stats" id="hud-stats">-- fps</span>
@@ -42,48 +72,136 @@ export class GameHud {
         <button class="hud-btn" id="btn-mode-sculpt">Sculpt</button>
         <button class="hud-btn active" id="btn-1p">1P</button>
         <button class="hud-btn" id="btn-2p">2P Co-op</button>
+        <button class="hud-btn" id="btn-menu">Menu</button>
       </div>
       <div class="hud-controls" id="hud-legend"></div>
       <div class="hud-row" style="margin-bottom:5px">
         <button class="hud-btn" id="btn-cam">Cam (C)</button>
         <button class="hud-btn" id="btn-revive">Revive</button>
-        <button class="hud-btn" id="btn-reset">Reset Snow (R)</button>
+        <button class="hud-btn" id="btn-reset">Reset (R)</button>
         <button class="hud-btn" id="btn-mute">Sound (M)</button>
       </div>
-      <div class="hud-pad-badge" id="hud-pad-badge">Pad: 0 connected · LMB/Q/E/RMB</div>
+      <div class="hud-pad-badge" id="hud-pad-badge">Input: Keyboard + Mouse</div>
     `;
-    hudRoot.appendChild(topPanel);
+    hudRoot.appendChild(this.topPanel);
 
+    // Top-center Best-of-3 Scoreboard
+    this.scoreboardEl = document.createElement('div');
+    this.scoreboardEl.id = 'scoreboard';
+    this.scoreboardEl.innerHTML = `
+      <div class="sb-team">
+        <span class="sb-team-name sb-red">Red</span>
+        <div class="sb-alive" id="sb-red-dots">
+          <span class="sb-dot red"></span><span class="sb-dot red"></span><span class="sb-dot red"></span>
+        </div>
+        <span class="sb-score sb-red" id="sb-red-score">0</span>
+      </div>
+      <div class="sb-center">
+        <span class="sb-round" id="sb-round">ROUND 1 · DAY</span>
+        <span class="sb-clock" id="sb-clock">2:00</span>
+      </div>
+      <div class="sb-team">
+        <span class="sb-score sb-blue" id="sb-blue-score">0</span>
+        <div class="sb-alive" id="sb-blue-dots">
+          <span class="sb-dot blue"></span><span class="sb-dot blue"></span><span class="sb-dot blue"></span>
+        </div>
+        <span class="sb-team-name sb-blue">Blue</span>
+      </div>
+    `;
+    hudRoot.appendChild(this.scoreboardEl);
+
+    // Round Over / Match Over center banner
+    this.bannerEl = document.createElement('div');
+    this.bannerEl.id = 'center-banner';
+    for (const ev of ['mousedown', 'mouseup', 'pointerdown']) {
+      this.bannerEl.addEventListener(ev, (e) => e.stopPropagation());
+    }
+    this.bannerEl.innerHTML = `
+      <div class="cb-title" id="cb-title">RED WINS ROUND 1!</div>
+      <div class="cb-sub" id="cb-sub">Press Space or click Continue for Round 2 (Evening)</div>
+      <div class="hud-row">
+        <button class="hud-btn active" id="btn-next-round">Next Round</button>
+        <button class="hud-btn active" id="btn-play-again">Play Again</button>
+        <button class="hud-btn" id="btn-banner-menu">Snow Menu</button>
+      </div>
+    `;
+    hudRoot.appendChild(this.bannerEl);
+
+    // Snow Start Menu prompt bar
+    this.menuBarEl = document.createElement('div');
+    this.menuBarEl.id = 'menu-bar';
+    for (const ev of ['mousedown', 'mouseup', 'pointerdown']) {
+      this.menuBarEl.addEventListener(ev, (e) => e.stopPropagation());
+    }
+    this.menuBarEl.innerHTML = `
+      <div class="mb-prompt" id="mb-prompt">Walk onto <b>STORY</b>, <b>VERSUS</b>, or <b>PRACTICE</b> and press <b>SPACE</b> — or click a mode:</div>
+      <div class="hud-row">
+        <button class="hud-btn active" id="btn-pick-story">Story (3v3 Co-op vs Bots)</button>
+        <button class="hud-btn" id="btn-pick-versus">Versus (3v3 Red vs Blue)</button>
+        <button class="hud-btn" id="btn-pick-practice">Free Practice</button>
+      </div>
+    `;
+    hudRoot.appendChild(this.menuBarEl);
+
+    // Bottom player cards
     this.cardsWrap = document.createElement('div');
     this.cardsWrap.id = 'player-hud';
     hudRoot.appendChild(this.cardsWrap);
-
     this.p1Els = createPlayerCard(this.cardsWrap, 'P1 · Red', 'red');
-    this.p2Els = createPlayerCard(this.cardsWrap, 'Dummy · Blue', 'blue');
+    this.p2Els = createPlayerCard(this.cardsWrap, 'Blue', 'blue');
 
-    this.statsEl = topPanel.querySelector('#hud-stats')!;
-    this.legendEl = topPanel.querySelector('#hud-legend')!;
-    this.padBadgeEl = topPanel.querySelector('#hud-pad-badge')!;
-    this.btnPlay = topPanel.querySelector('#btn-mode-play')!;
-    this.btnSculpt = topPanel.querySelector('#btn-mode-sculpt')!;
-    this.btn1p = topPanel.querySelector('#btn-1p')!;
-    this.btn2p = topPanel.querySelector('#btn-2p')!;
-    this.btnMute = topPanel.querySelector('#btn-mute')!;
+    this.statsEl = this.topPanel.querySelector('#hud-stats')!;
+    this.legendEl = this.topPanel.querySelector('#hud-legend')!;
+    this.padBadgeEl = this.topPanel.querySelector('#hud-pad-badge')!;
+    this.btnPlay = this.topPanel.querySelector('#btn-mode-play')!;
+    this.btnSculpt = this.topPanel.querySelector('#btn-mode-sculpt')!;
+    this.btn1p = this.topPanel.querySelector('#btn-1p')!;
+    this.btn2p = this.topPanel.querySelector('#btn-2p')!;
+    this.btnMute = this.topPanel.querySelector('#btn-mute')!;
 
-    this.btnPlay.addEventListener('click', () => cb.onModeChange('play'));
-    this.btnSculpt.addEventListener('click', () => cb.onModeChange('sculpt'));
+    this.sbRedScoreEl = this.scoreboardEl.querySelector('#sb-red-score')!;
+    this.sbBlueScoreEl = this.scoreboardEl.querySelector('#sb-blue-score')!;
+    this.sbRoundEl = this.scoreboardEl.querySelector('#sb-round')!;
+    this.sbClockEl = this.scoreboardEl.querySelector('#sb-clock')!;
+    this.sbRedDots = Array.from(this.scoreboardEl.querySelectorAll('#sb-red-dots .sb-dot'));
+    this.sbBlueDots = Array.from(this.scoreboardEl.querySelectorAll('#sb-blue-dots .sb-dot'));
+
+    this.bannerTitleEl = this.bannerEl.querySelector('#cb-title')!;
+    this.bannerSubEl = this.bannerEl.querySelector('#cb-sub')!;
+    this.btnNextRound = this.bannerEl.querySelector('#btn-next-round')!;
+    this.btnPlayAgain = this.bannerEl.querySelector('#btn-play-again')!;
+    this.btnBannerMenu = this.bannerEl.querySelector('#btn-banner-menu')!;
+
+    this.menuPromptEl = this.menuBarEl.querySelector('#mb-prompt')!;
+
+    this.btnPlay.addEventListener('click', () => cb.onToolModeChange('play'));
+    this.btnSculpt.addEventListener('click', () => cb.onToolModeChange('sculpt'));
     this.btn1p.addEventListener('click', () => cb.onCoopChange(false));
     this.btn2p.addEventListener('click', () => cb.onCoopChange(true));
-    topPanel.querySelector('#btn-cam')?.addEventListener('click', cb.onResetCam);
-    topPanel.querySelector('#btn-revive')?.addEventListener('click', cb.onRevive);
-    topPanel.querySelector('#btn-reset')?.addEventListener('click', cb.onResetSnow);
+    this.topPanel.querySelector('#btn-menu')?.addEventListener('click', cb.onReturnToMenu);
+    this.topPanel.querySelector('#btn-cam')?.addEventListener('click', cb.onResetCam);
+    this.topPanel.querySelector('#btn-revive')?.addEventListener('click', cb.onRevive);
+    this.topPanel.querySelector('#btn-reset')?.addEventListener('click', cb.onResetSnow);
     this.btnMute.addEventListener('click', cb.onToggleMute);
 
-    this.setMode('play');
+    this.btnNextRound.addEventListener('click', cb.onNextRound);
+    this.btnPlayAgain.addEventListener('click', cb.onResetSnow);
+    this.btnBannerMenu.addEventListener('click', cb.onReturnToMenu);
+
+    this.menuBarEl.querySelector('#btn-pick-story')?.addEventListener('click', () => cb.onSelectMenuWord('Story'));
+    this.menuBarEl.querySelector('#btn-pick-versus')?.addEventListener('click', () => cb.onSelectMenuWord('Versus'));
+    this.menuBarEl.querySelector('#btn-pick-practice')?.addEventListener('click', () => cb.onSelectMenuWord('Start'));
+
+    this.setToolMode('play');
     this.setCoop(false);
   }
 
-  setMode(mode: PlayMode): void {
+  toggleControlsVisible(): void {
+    this.controlsHidden = !this.controlsHidden;
+    this.topPanel.style.display = this.controlsHidden ? 'none' : 'block';
+  }
+
+  setToolMode(mode: PlayToolMode): void {
     this.btnPlay.classList.toggle('active', mode === 'play');
     this.btnSculpt.classList.toggle('active', mode === 'sculpt');
     if (mode === 'play') {
@@ -91,19 +209,18 @@ export class GameHud {
         `<b>Move/Aim:</b> WASD + Mouse · <b>Jump:</b> Space<br>` +
         `<b>Throw:</b> LMB tap heater / hold lob<br>` +
         `<b>Roll:</b> RMB tank-steer + LMB launch boulder<br>` +
-        `<b>Pack:</b> Q hold · <b>Wall:</b> E hold · <b>Nav:</b> Alt+Mouse · <b>Light:</b> L`;
+        `<b>Pack:</b> Q · <b>Wall:</b> E · <b>Nav:</b> Alt+Mouse · <b>Light:</b> L`;
     } else {
       this.legendEl.innerHTML =
         `<b>Sculpt:</b> LMB wall · RMB dig · Shift+LMB mound<br>` +
         `<b>Maya Nav:</b> Alt+LMB tumble · Alt+MMB pan<br>` +
-        `Alt+RMB/Wheel dolly · <b>F</b> frame · <b>C</b> reset cam · <b>L</b> Light`;
+        `Alt+RMB/Wheel dolly · <b>F</b> frame · <b>C</b> reset cam`;
     }
   }
 
   setCoop(coop: boolean): void {
     this.btn1p.classList.toggle('active', !coop);
     this.btn2p.classList.toggle('active', coop);
-    this.p2Els.title.textContent = coop ? 'P2 · Blue' : 'Target · Blue';
   }
 
   setMuted(muted: boolean): void {
@@ -117,20 +234,97 @@ export class GameHud {
 
   updatePadBadge(padCount: number, p1UsesPad: boolean, coop: boolean): void {
     if (padCount === 0) {
-      this.padBadgeEl.textContent = coop ? '2P Co-op: connect a Gamepad for P2' : 'Input: Keyboard + Mouse (connect Pad anytime)';
+      this.padBadgeEl.textContent = coop ? '2P Co-op: connect a Gamepad for P2' : 'Input: Keyboard + Mouse (Pad ready)';
     } else if (coop) {
       this.padBadgeEl.textContent =
         padCount >= 2 ? '2P Co-op: Pad 1 -> P1, Pad 2 -> P2' : '2P Co-op: KBM -> P1, Pad 1 -> P2';
     } else {
       this.padBadgeEl.textContent = p1UsesPad
-        ? `Input: Gamepad (${padCount} connected) · RS aim / RT throw`
-        : `Input: KBM (${padCount} pad ready · move stick to switch)`;
+        ? `Input: Gamepad (${padCount} connected)`
+        : `Input: KBM (${padCount} pad connected)`;
     }
   }
 
-  updateFighters(p1: FighterSim | undefined, p2: FighterSim | undefined): void {
+  syncWorld(world: GameWorld, todClock: number): void {
+    const isMatch = world.mode === 'story' || world.mode === 'versus';
+    this.scoreboardEl.style.display = isMatch ? 'flex' : 'none';
+    this.menuBarEl.style.display = world.mode === 'menu' ? 'flex' : 'none';
+
+    if (world.mode === 'menu') {
+      const hov = world.menu.hoveredId;
+      if (hov) {
+        const label = hov === 'Start' ? 'START (Practice)' : hov.toUpperCase();
+        this.menuPromptEl.innerHTML = `Standing on <b>${label}</b> — press <b>SPACE</b> (or click) to start!`;
+      } else {
+        this.menuPromptEl.innerHTML =
+          `Walk onto <b>STORY</b>, <b>VERSUS</b>, or <b>START (Practice)</b> and press <b>SPACE</b> — or click a mode:`;
+      }
+    }
+
+    if (isMatch) {
+      this.sbRedScoreEl.textContent = String(world.teamWins[0]);
+      this.sbBlueScoreEl.textContent = String(world.teamWins[1]);
+      const todName = TOD_NAMES[Math.min(2, Math.max(0, Math.round(todClock)))];
+      this.sbRoundEl.textContent = `ROUND ${world.round} · ${todName}`;
+      const sec = Math.ceil(world.roundTimeLeft);
+      const mm = Math.floor(sec / 60);
+      const ss = String(sec % 60).padStart(2, '0');
+      this.sbClockEl.textContent = `${mm}:${ss}`;
+
+      const redAlive = world.countStanding(0);
+      const blueAlive = world.countStanding(1);
+      for (let i = 0; i < 3; i++) {
+        this.sbRedDots[i]?.classList.toggle('on', i < redAlive);
+        this.sbBlueDots[i]?.classList.toggle('on', i < blueAlive);
+      }
+    }
+
+    if (world.matchPhase === 'round_over') {
+      this.bannerEl.style.display = 'flex';
+      const wTxt = world.lastRoundWinner === 0 ? 'RED TEAM WINS' : world.lastRoundWinner === 1 ? 'BLUE TEAM WINS' : 'ROUND DRAW';
+      this.bannerTitleEl.textContent = `${wTxt} ROUND ${world.round}!`;
+      const nextTod = TOD_NAMES[Math.min(2, world.round)];
+      this.bannerSubEl.textContent = `Score: Red ${world.teamWins[0]} – ${world.teamWins[1]} Blue · Next: Round ${world.round + 1} (${nextTod})`;
+      this.btnNextRound.style.display = 'inline-block';
+      this.btnPlayAgain.style.display = 'none';
+    } else if (world.matchPhase === 'match_over') {
+      this.bannerEl.style.display = 'flex';
+      const champ =
+        world.teamWins[0] > world.teamWins[1] ? 'RED TEAM WINS THE MATCH!' : world.teamWins[1] > world.teamWins[0] ? 'BLUE TEAM WINS THE MATCH!' : 'MATCH DRAW!';
+      this.bannerTitleEl.textContent = champ;
+      this.bannerSubEl.textContent = `Final Score: Red ${world.teamWins[0]} – ${world.teamWins[1]} Blue`;
+      this.btnNextRound.style.display = 'none';
+      this.btnPlayAgain.style.display = 'inline-block';
+    } else {
+      this.bannerEl.style.display = 'none';
+    }
+
+    // Bottom cards: P1 always; second card = P2 (or Story P2 r2 / Blue lead b1)
+    const p1 = world.getFighter('p1');
+    const second =
+      world.mode === 'story'
+        ? world.coopMode
+          ? world.getFighter('r2')
+          : world.getFighter('p2')
+        : world.getFighter('p2');
+    this.p2Els.root.style.display = second ? 'block' : 'none';
+    if (second) {
+      this.p2Els.title.textContent =
+        world.mode === 'practice'
+          ? world.coopMode
+            ? 'P2 · Blue'
+            : 'Target · Blue'
+          : second.team === 0
+            ? 'P2 · Red'
+            : second.isHuman
+              ? 'P2 · Blue'
+              : 'Blue Leader';
+      this.p2Els.root.classList.toggle('pcard-red', second.team === 0);
+      this.p2Els.root.classList.toggle('pcard-blue', second.team !== 0);
+    }
+
     if (p1) updateCard(this.p1Els, p1);
-    if (p2) updateCard(this.p2Els, p2);
+    if (second) updateCard(this.p2Els, second);
   }
 }
 
@@ -195,9 +389,10 @@ function updateCard(els: PlayerCardEls, f: FighterSim): void {
 
   let badge = '';
   if (f.capturedByBoulderId !== null) badge = 'SWALLOWED!';
-  else if (f.knockedOut) badge = `KO (${Math.max(0, 3.5 - f.koTimer).toFixed(1)}s)`;
+  else if (f.knockedOut) badge = 'KO';
   else if (f.stunLeft > 0) badge = `STUNNED ${f.stunLeft.toFixed(1)}s`;
   else if (f.building) badge = 'BUILDING';
+  else if (f.celebrating) badge = 'WINNER!';
   els.badge.textContent = badge;
   els.badge.style.display = badge ? 'inline-block' : 'none';
 

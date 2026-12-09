@@ -1,0 +1,481 @@
+import { TOWN } from './coords';
+import { SimEvent } from './fighter';
+import { TownInteractionTarget } from './gameWorld';
+import { BoulderSim, SnowballSim } from './projectiles';
+import { SeededRng } from './rng';
+import { SnowFieldSim } from './snowField';
+
+export type SignalAspect = 'green' | 'yellow' | 'red';
+export type CarState = 'drive' | 'swerve' | 'crashed' | 'recover';
+
+export interface PedObstacle {
+  x: number;
+  z: number;
+  state?: string;
+}
+
+const CAR_LEN = 4.2;
+const HALF_LEN = 2.1;
+const STOP_BACK = TOWN.HALF_STREET + 2.0; // 4.70 m before intersection center -> front bumper clears 3.95 ± 0.55 m crosswalk
+
+export const CAR_MODEL_WEIGHTS = [
+  'car_red',
+  'car_red',
+  'car_red',
+  'car_blue',
+  'car_blue',
+  'car_blue',
+  'car_suv_yellow',
+  'car_suv_yellow',
+  'car_suv_yellow',
+  'car_jeep_green',
+  'car_jeep_green',
+  'car_jeep_green',
+  'car_pickup_orange',
+  'car_pickup_orange',
+  'car_pickup_orange',
+  'car_police',
+  'car_firetruck',
+] as const;
+
+export interface LaneDef {
+  originX: number;
+  originZ: number;
+  dirX: number;
+  dirZ: number;
+  isEW: boolean;
+  /** Intersections along this lane (S coordinates) where cars stop on red before crossing perpendicular streets. */
+  stopLines: [number, number];
+}
+
+export interface CarSim {
+  id: number;
+  laneIdx: number;
+  modelName: string;
+  s: number;
+  v: number;
+  v0: number;
+  lat: number;
+  yawOff: number;
+  jolt: number;
+  wobble: number;
+  hits: number;
+  state: CarState;
+  stateT: number;
+  braking: boolean;
+}
+
+/**
+ * Pure-TS deterministic 4-street Georgetown traffic simulation with intersection traffic signals,
+ * car-following kinematics, and snowball/boulder curb crashes.
+ */
+export class TownTrafficSim implements TownInteractionTarget {
+  readonly lanes: LaneDef[] = [];
+  readonly cars: CarSim[] = [];
+
+  readonly carsPerLane = 3;
+  readonly laneHalfLength = 62.0;
+  readonly cruiseSpeed = 6.2;
+  readonly accel = 4.2;
+  readonly comfortBrake = 7.0;
+  readonly minGap = 1.6;
+  readonly headway = 0.85;
+  readonly greenTime = 9.0;
+  readonly yellowTime = 2.5;
+  readonly allRedTime = 1.0;
+  readonly hitsToCrash = 3;
+  readonly crashedTime = 9.0;
+
+  private clockSec = 0;
+  private lastHornAt = -10;
+
+  constructor(seed = 101) {
+    this.buildLanes();
+    this.spawnCars(seed);
+  }
+
+  private buildLanes(): void {
+    const sc = TOWN.STREET_C; // 18.02 m
+    const lo = TOWN.LANE_OFFSET; // 1.35 m
+    // Stop lines sit before the crosswalk edge (front bumper = car.s + HALF_LEN stops at ±sc - STOP_BACK)
+    const stops: [number, number] = [-sc - STOP_BACK, sc - STOP_BACK];
+
+    // Right-hand traffic around the town loop:
+    // North EW street (z = +sc): Eastbound (+X) on right-hand side (z = sc - lo), Westbound (-X) on z = sc + lo
+    this.lanes.push({ originX: 0, originZ: sc - lo, dirX: 1, dirZ: 0, isEW: true, stopLines: stops });
+    this.lanes.push({ originX: 0, originZ: sc + lo, dirX: -1, dirZ: 0, isEW: true, stopLines: stops });
+
+    // South EW street (z = -sc)
+    this.lanes.push({ originX: 0, originZ: -sc - lo, dirX: 1, dirZ: 0, isEW: true, stopLines: stops });
+    this.lanes.push({ originX: 0, originZ: -sc + lo, dirX: -1, dirZ: 0, isEW: true, stopLines: stops });
+
+    // East NS street (x = -sc, screen right): Northbound (+Z) on x = -sc + lo? Wait: for +Z travel, right-hand is x - dirZ*lo? Cross(fwd(0,0,1), up(0,1,0)) = (-1,0,0) -> screen right!
+    // So right-hand curb side for +Z travel is -lo (toward -X), and for -Z travel is +lo (toward +X).
+    this.lanes.push({ originX: -sc - lo, originZ: 0, dirX: 0, dirZ: 1, isEW: false, stopLines: stops });
+    this.lanes.push({ originX: -sc + lo, originZ: 0, dirX: 0, dirZ: -1, isEW: false, stopLines: stops });
+
+    // West NS street (x = +sc, screen left)
+    this.lanes.push({ originX: sc - lo, originZ: 0, dirX: 0, dirZ: 1, isEW: false, stopLines: stops });
+    this.lanes.push({ originX: sc + lo, originZ: 0, dirX: 0, dirZ: -1, isEW: false, stopLines: stops });
+  }
+
+  private spawnCars(seed: number): void {
+    const rng = new SeededRng(seed);
+    let id = 1;
+    const span = this.laneHalfLength * 2;
+    const spacing = span / this.carsPerLane;
+
+    for (let li = 0; li < this.lanes.length; li++) {
+      const lane = this.lanes[li];
+      const baseOffset = rng.uniform(0, spacing * 0.6);
+      for (let k = 0; k < this.carsPerLane; k++) {
+        let s = -this.laneHalfLength + baseOffset + k * spacing + rng.uniform(-2.0, 2.0);
+        // Avoid spawning inside an intersection or on top of a crosswalk
+        for (const isectS of [-TOWN.STREET_C, TOWN.STREET_C]) {
+          if (Math.abs(s - isectS) < 7.5) s = isectS - 8.5;
+        }
+        if (s < -this.laneHalfLength) s += span;
+        const v0 = this.cruiseSpeed * rng.uniform(0.9, 1.12);
+        this.cars.push({
+          id: id++,
+          laneIdx: li,
+          modelName: rng.choice(CAR_MODEL_WEIGHTS),
+          s,
+          v: v0 * 0.6,
+          v0,
+          lat: 0,
+          yawOff: 0,
+          jolt: 0,
+          wobble: 0,
+          hits: 0,
+          state: 'drive',
+          stateT: 0,
+          braking: false,
+        });
+        void lane;
+      }
+    }
+  }
+
+  getSignal(isEW: boolean): SignalAspect {
+    return this.getSignalState(isEW).aspect;
+  }
+
+  getSignalState(isEW: boolean): { aspect: SignalAspect; timeLeft: number } {
+    const halfCycle = this.greenTime + this.yellowTime + this.allRedTime;
+    const fullCycle = halfCycle * 2;
+    const t = this.clockSec % fullCycle;
+    const activeEW = t < halfCycle;
+    const localT = t % halfCycle;
+    if (isEW !== activeEW) {
+      return { aspect: 'red', timeLeft: halfCycle - localT };
+    }
+    if (localT < this.greenTime) {
+      return { aspect: 'green', timeLeft: this.greenTime - localT };
+    }
+    if (localT < this.greenTime + this.yellowTime) {
+      return { aspect: 'yellow', timeLeft: this.greenTime + this.yellowTime - localT };
+    }
+    return { aspect: 'red', timeLeft: halfCycle - localT };
+  }
+
+  isCrosswalkClear(x1: number, z1: number, x2: number, z2: number, crossesEW: boolean): boolean {
+    const midX = (x1 + x2) * 0.5;
+    const midZ = (z1 + z2) * 0.5;
+    for (const car of this.cars) {
+      if (car.state === 'crashed') continue;
+      const lane = this.lanes[car.laneIdx];
+      if (lane.isEW !== crossesEW) continue;
+      if (crossesEW ? Math.abs(lane.originZ - midZ) >= TOWN.HALF_STREET : Math.abs(lane.originX - midX) >= TOWN.HALF_STREET) {
+        continue;
+      }
+      const pos = this.getCarWorldPos(car);
+      const toCw = (midX - pos.x) * lane.dirX + (midZ - pos.z) * lane.dirZ;
+      const approachClear = car.v > 0.35 ? HALF_LEN + 1.5 + car.v * 1.1 : HALF_LEN + 0.8;
+      if (toCw > -HALF_LEN - 0.8 && toCw < approachClear) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private idm(v: number, v0: number, gap: number, leadV: number): number {
+    const sqrtAB = Math.sqrt(this.accel * this.comfortBrake);
+    const sStar = this.minGap + v * this.headway + (v * (v - leadV)) / (2 * sqrtAB);
+    const freeTerm = 1 - Math.pow(v / Math.max(v0, 0.1), 4);
+    const intTerm = Math.pow(Math.max(sStar, 0) / Math.max(gap, 0.1), 2);
+    return this.accel * (freeTerm - intTerm);
+  }
+
+  getCarWorldPos(car: CarSim): { x: number; y: number; z: number; yaw: number } {
+    const lane = this.lanes[car.laneIdx];
+    // Right-hand side perpendicular = dir x up = (-dirZ, dirX)
+    const rightX = -lane.dirZ;
+    const rightZ = lane.dirX;
+    const x = lane.originX + lane.dirX * car.s + rightX * car.lat;
+    const z = lane.originZ + lane.dirZ * car.s + rightZ * car.lat;
+    const laneYaw = Math.atan2(lane.dirX, lane.dirZ);
+    return {
+      x,
+      y: TOWN.ROAD_TOP,
+      z,
+      yaw: laneYaw + car.yawOff,
+    };
+  }
+
+  step(dt: number, emit: (ev: SimEvent) => void, pedestrians: readonly PedObstacle[] = []): void {
+    const cdt = Math.min(dt, 0.05);
+    this.clockSec += cdt;
+
+    const span = this.laneHalfLength * 2;
+
+    for (const car of this.cars) {
+      const lane = this.lanes[car.laneIdx];
+      car.jolt *= Math.exp(-9 * cdt);
+      car.wobble *= Math.exp(-6 * cdt);
+
+      if (car.state === 'swerve') {
+        car.stateT += cdt;
+        const p = Math.min(1, car.stateT / 0.55);
+        car.lat = p * 1.45;
+        car.yawOff = -0.34 * Math.sin(p * Math.PI * 0.75);
+        car.v = Math.max(0, car.v - 9.0 * cdt);
+        car.s += car.v * cdt;
+        car.braking = true;
+        if (car.stateT >= 0.55) {
+          car.state = 'crashed';
+          car.stateT = 0;
+          car.v = 0;
+          car.jolt = 0.28;
+          const pos = this.getCarWorldPos(car);
+          emit({ type: 'car_crash', x: pos.x, y: pos.y + 0.8, z: pos.z });
+          emit({
+            type: 'burst',
+            x: pos.x,
+            y: pos.y + 0.9,
+            z: pos.z,
+            radius: 0.45,
+            awayX: -lane.dirX,
+            awayZ: -lane.dirZ,
+            chunks: 10,
+            speedScale: 0.55,
+            life: 0.5,
+          });
+        }
+        continue;
+      }
+
+      if (car.state === 'crashed') {
+        car.stateT += cdt;
+        car.braking = true;
+        if (car.stateT >= this.crashedTime) {
+          car.state = 'recover';
+          car.stateT = 0;
+          car.hits = 0;
+        }
+        continue;
+      }
+
+      if (car.state === 'recover') {
+        car.stateT += cdt;
+        const p = Math.min(1, car.stateT / 1.2);
+        car.lat = (1 - p) * 1.45;
+        car.yawOff = (1 - p) * -0.18;
+        car.v = p * 2.5;
+        car.s += car.v * cdt;
+        car.braking = false;
+        if (p >= 1) {
+          car.lat = 0;
+          car.yawOff = 0;
+          car.state = 'drive';
+        }
+        if (car.s > this.laneHalfLength) car.s -= span;
+        continue;
+      }
+
+      // 'drive' state: IDM car-following, bumper-accurate signals, cross-traffic clearance, and pedestrian yielding
+      let gapToAhead = 999;
+      let leadV = car.v0;
+      let aheadStopped = false;
+      for (const other of this.cars) {
+        if (other.id === car.id || other.laneIdx !== car.laneIdx) continue;
+        let ds = other.s - car.s;
+        if (ds < 0) ds += span;
+        const gap = ds - CAR_LEN;
+        if (gap < gapToAhead) {
+          gapToAhead = gap;
+          leadV = other.v;
+          aheadStopped = other.v < 0.5;
+        }
+      }
+
+      let a = gapToAhead < 900 ? this.idm(car.v, car.v0, gapToAhead, leadV) : this.idm(car.v, car.v0, 1e6, 0);
+      let holdStop = false;
+
+      if (aheadStopped && gapToAhead < 4.5 && this.clockSec - this.lastHornAt > 4.5) {
+        this.lastHornAt = this.clockSec;
+        const pos = this.getCarWorldPos(car);
+        emit({ type: 'car_horn', x: pos.x, y: pos.y + 0.8, z: pos.z });
+      }
+
+      // Check traffic light ahead (measured from front bumper = car.s + HALF_LEN)
+      const sig = this.getSignal(lane.isEW);
+      const bumper = car.s + HALF_LEN;
+      for (const sl of lane.stopLines) {
+        const toLine = sl - bumper;
+        if (toLine < -0.35 || toLine > 18.0) continue;
+
+        if (sig !== 'green') {
+          const stopDistNeed = (car.v * car.v) / (2 * this.comfortBrake);
+          const shouldStop = sig === 'red' || toLine > stopDistNeed;
+          if (shouldStop) {
+            a = Math.min(a, this.idm(car.v, car.v0, Math.max(toLine, 0.05) + this.minGap, 0));
+            if (sig === 'red' && toLine <= 0.2 && car.v < 0.9) {
+              holdStop = true;
+            }
+          }
+        } else if (toLine <= 5.0) {
+          // Wait before entering intersection if cross-traffic is still clearing the box
+          const sInt = sl + STOP_BACK;
+          const ix = lane.originX + lane.dirX * sInt;
+          const iz = lane.originZ + lane.dirZ * sInt;
+          for (const other of this.cars) {
+            if (other.state === 'crashed') continue;
+            const otherLane = this.lanes[other.laneIdx];
+            if (otherLane.isEW === lane.isEW) continue;
+            const opos = this.getCarWorldPos(other);
+            if (Math.abs(opos.x - ix) < 3.8 && Math.abs(opos.z - iz) < 3.8) {
+              a = Math.min(a, this.idm(car.v, car.v0, Math.max(toLine, 0.05) + this.minGap, 0));
+              if (toLine <= 0.2 && car.v < 0.9) {
+                holdStop = true;
+              }
+              break;
+            }
+          }
+        }
+      }
+
+      // Yield to any pedestrian in the roadway / crosswalk ahead (sidewalk peds sit at |lat| >= 1.75 m)
+      if (pedestrians.length > 0) {
+        const pos = this.getCarWorldPos(car);
+        const fwdX = lane.dirX;
+        const fwdZ = lane.dirZ;
+        const rightX = -lane.dirZ;
+        const rightZ = lane.dirX;
+        for (const ped of pedestrians) {
+          const rx = ped.x - pos.x;
+          const rz = ped.z - pos.z;
+          const lat = rx * rightX + rz * rightZ;
+          if (Math.abs(lat) >= 1.35) continue;
+          const fwd = rx * fwdX + rz * fwdZ;
+          if (fwd <= HALF_LEN - 0.45 || fwd >= HALF_LEN + 11.0) continue;
+
+          const pedGap = fwd - HALF_LEN - 0.85;
+          if (pedGap <= 0.15) {
+            holdStop = true;
+          } else {
+            a = Math.min(a, this.idm(car.v, car.v0, Math.max(pedGap, 0.05) + this.minGap, 0));
+            if (pedGap < 2.2) {
+              a = Math.min(a, -2.5 * this.comfortBrake);
+            }
+          }
+          if (pedGap < 3.5 && car.v > 0.6 && this.clockSec - this.lastHornAt > 4.5) {
+            this.lastHornAt = this.clockSec;
+            emit({ type: 'car_horn', x: pos.x, y: pos.y + 0.8, z: pos.z });
+          }
+        }
+      }
+
+      a = Math.max(a, -3 * this.comfortBrake);
+      if (holdStop) {
+        car.v = 0;
+        car.braking = true;
+      } else {
+        car.v = Math.max(0, car.v + a * cdt);
+        car.braking = a < -1.5 || (car.v < 0.25 && a <= 0);
+      }
+
+      car.s += car.v * cdt;
+      if (car.s > this.laneHalfLength) {
+        car.s -= span;
+      }
+    }
+  }
+
+  handleHits(snowballs: SnowballSim[], boulders: BoulderSim[], _field: SnowFieldSim, emit: (ev: SimEvent) => void): void {
+    const carHalfLen = 2.05;
+    const carHalfWid = 1.15;
+
+    for (const car of this.cars) {
+      if (car.state === 'crashed' || car.state === 'swerve') continue;
+      const pos = this.getCarWorldPos(car);
+      const fwdX = Math.sin(pos.yaw);
+      const fwdZ = Math.cos(pos.yaw);
+      const rightX = -fwdZ;
+      const rightZ = fwdX;
+
+      for (const s of snowballs) {
+        if (!s.alive) continue;
+        if (Math.abs(s.x) < TOWN.STREET_IN - 1.5 && Math.abs(s.z) < TOWN.STREET_IN - 1.5) continue;
+        if (s.y < 0.1 || s.y > 2.6) continue;
+
+        const dx = s.x - pos.x;
+        const dz = s.z - pos.z;
+        const along = Math.abs(dx * fwdX + dz * fwdZ);
+        const across = Math.abs(dx * rightX + dz * rightZ);
+        if (along <= carHalfLen + s.radius && across <= carHalfWid + s.radius) {
+          s.alive = false;
+          car.hits++;
+          car.wobble = 0.14;
+          car.v = Math.max(0, car.v * 0.65);
+          emit({ type: 'car_hit', x: s.x, y: s.y, z: s.z });
+          emit({
+            type: 'burst',
+            x: s.x,
+            y: s.y,
+            z: s.z,
+            radius: 0.25,
+            awayX: -s.vx,
+            awayZ: -s.vz,
+            chunks: 8,
+            speedScale: 0.45,
+            life: 0.4,
+          });
+          if (car.hits >= this.hitsToCrash) {
+            car.state = 'swerve';
+            car.stateT = 0;
+            emit({ type: 'car_skid', x: pos.x, y: pos.y + 0.5, z: pos.z });
+          } else if (this.clockSec - this.lastHornAt > 1.5) {
+            this.lastHornAt = this.clockSec;
+            emit({ type: 'car_horn', x: pos.x, y: pos.y + 0.8, z: pos.z });
+          }
+        }
+      }
+
+      for (const b of boulders) {
+        if (!b.alive) continue;
+        if (Math.abs(b.x) < TOWN.STREET_IN - 1.5 && Math.abs(b.z) < TOWN.STREET_IN - 1.5) continue;
+        const dx = b.x - pos.x;
+        const dz = b.z - pos.z;
+        const along = Math.abs(dx * fwdX + dz * fwdZ);
+        const across = Math.abs(dx * rightX + dz * rightZ);
+        if (along <= carHalfLen + b.radius && across <= carHalfWid + b.radius) {
+          b.alive = false;
+          car.hits = this.hitsToCrash;
+          car.state = 'swerve';
+          car.stateT = 0;
+          emit({ type: 'car_skid', x: pos.x, y: pos.y + 0.5, z: pos.z });
+          emit({
+            type: 'burst',
+            x: b.x,
+            y: b.y,
+            z: b.z,
+            radius: b.radius,
+            awayX: -b.dirX,
+            awayZ: -b.dirZ,
+          });
+        }
+      }
+    }
+  }
+}

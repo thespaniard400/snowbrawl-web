@@ -42,7 +42,8 @@ export type SimEvent =
       chunks?: number;
       speedScale?: number;
       life?: number;
-    };
+    }
+  | { type: 'car_hit' | 'car_horn' | 'car_skid' | 'car_crash'; x: number; y: number; z: number };
 
 export function createIdleInput(aimYaw = 0): FighterInput {
   return {

@@ -444,31 +444,5 @@ export async function buildTownScene(
   }
 
   batcher.buildInto(group);
-
-  // 4) Quick sample vehicle on the north street (traffic system added in Phase 3)
-  onProgress?.('Spawning street vehicle preview…', 0.9);
-  try {
-    const carGltf = await loader.loadAsync('./assets/vehicles/car_red.glb');
-    const car = carGltf.scene;
-    car.name = 'TestCar_Red';
-    // Scale car_red from unit box (~0.94 long) to 3.7172 m (matches vehicle_specs.json)
-    car.scale.setScalar(3.7172);
-    car.position.set(2.0, TOWN.ROAD_TOP + 1.26, TOWN.STREET_C - TOWN.LANE_OFFSET);
-    car.rotation.y = Math.PI * 0.5;
-    car.traverse((obj) => {
-      if ((obj as THREE.Mesh).isMesh) {
-        const m = obj as THREE.Mesh;
-        if (!m.geometry.getAttribute('normal')) {
-          m.geometry.computeVertexNormals();
-        }
-        m.castShadow = true;
-        m.receiveShadow = true;
-      }
-    });
-    group.add(car);
-  } catch (err) {
-    console.warn('[town] Test car preview skipped:', err);
-  }
-
   return { group, townSnowUniforms };
 }

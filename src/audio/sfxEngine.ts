@@ -1,25 +1,33 @@
 import * as THREE from 'three';
 
-export type SfxKey = 'Throw' | 'HitKid' | 'HitSnow' | 'Pack' | 'Footstep';
+export type SfxKey = 'Throw' | 'HitKid' | 'HitSnow' | 'Pack' | 'Footstep' | 'CarHit' | 'CarHorn' | 'CarSkid' | 'CarCrash' | 'CarPass';
 
-const KEY_TO_GROUP: Record<SfxKey, string> = {
+const KEY_TO_GROUP: Record<SfxKey | 'TrafficBed', string> = {
   Throw: 'SFX_Throw_Whoosh',
   HitKid: 'SFX_Hit_Kid_Splat',
   HitSnow: 'SFX_Hit_Snow_Poof',
   Pack: 'SFX_Pack_Crunch',
   Footstep: 'SFX_Footstep_Snow',
+  CarHit: 'SFX_Car_Hit',
+  CarHorn: 'SFX_Car_Horn',
+  CarSkid: 'SFX_Car_Skid',
+  CarCrash: 'SFX_Car_Crash',
+  CarPass: 'SFX_Car_Pass',
+  TrafficBed: 'SFX_Town_TrafficBed',
 };
 
 /**
  * Web Audio SFX engine with non-repeating random variations, pitch jitter,
- * distance attenuation, low-pass air absorption, and stereo panning matching SnowSfx.cpp.
+ * distance attenuation, low-pass air absorption, stereo panning, and ambient traffic bed.
  */
 export class SfxEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
-  private readonly buffers = new Map<SfxKey, AudioBuffer[]>();
-  private readonly lastIdx = new Map<SfxKey, number>();
+  private readonly buffers = new Map<string, AudioBuffer[]>();
+  private readonly lastIdx = new Map<string, number>();
   private loadingStarted = false;
+  private trafficBedStarted = false;
+  private trafficBedNode: AudioBufferSourceNode | null = null;
   muted = false;
 
   private readonly camRight = new THREE.Vector3();
@@ -58,7 +66,7 @@ export class SfxEngine {
       const manifest = (await res.json()) as Record<string, string[]>;
 
       const tasks: Array<Promise<void>> = [];
-      for (const key of Object.keys(KEY_TO_GROUP) as SfxKey[]) {
+      for (const key of Object.keys(KEY_TO_GROUP) as Array<keyof typeof KEY_TO_GROUP>) {
         const group = KEY_TO_GROUP[key];
         const files = manifest[group] ?? [];
         const decoded: AudioBuffer[] = [];
@@ -77,9 +85,34 @@ export class SfxEngine {
         }
       }
       await Promise.all(tasks);
+      this.startTrafficBed();
     } catch {
       // Audio is non-critical in headless / restricted contexts
     }
+  }
+
+  private startTrafficBed(): void {
+    if (this.trafficBedStarted || !this.ctx || !this.masterGain || this.trafficBedNode) return;
+    const bedList = this.buffers.get('TrafficBed');
+    if (!bedList || bedList.length === 0) return;
+
+    this.trafficBedStarted = true;
+    const src = this.ctx.createBufferSource();
+    src.buffer = bedList[0];
+    src.loop = true;
+
+    const lpf = this.ctx.createBiquadFilter();
+    lpf.type = 'lowpass';
+    lpf.frequency.value = 3200;
+
+    const gain = this.ctx.createGain();
+    gain.gain.value = 0.08;
+
+    src.connect(lpf);
+    lpf.connect(gain);
+    gain.connect(this.masterGain);
+    src.start();
+    this.trafficBedNode = src;
   }
 
   playAt(
@@ -106,7 +139,6 @@ export class SfxEngine {
     src.buffer = list[idx];
     src.playbackRate.value = pitch * (1 + (Math.random() * 2 - 1) * pitchJitter);
 
-    // Distance attenuation + air-absorption LPF matching SnowSfx.cpp (15..80 m falloff)
     this.toSound.set(wx, wy, wz).sub(camera.position);
     const dist = this.toSound.length();
     const atten = Math.max(0.15, 1 - Math.max(0, dist - 15) / 65);

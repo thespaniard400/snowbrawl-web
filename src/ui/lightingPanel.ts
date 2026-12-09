@@ -15,6 +15,8 @@ export class LightingPanel {
   private readonly bodyEl: HTMLElement;
   private readonly collapseBtn: HTMLButtonElement;
   private collapsed = false;
+  onManualTodChange?: () => void;
+  onFlySleigh?: () => void;
 
   private clockSlider!: HTMLInputElement;
   private clockReadout!: HTMLElement;
@@ -53,7 +55,7 @@ export class LightingPanel {
     this.root.id = 'lighting-panel';
     this.root.className = 'lp-panel';
     // Prevent slider drags / wheel inside panel from reaching canvas or Maya camera
-    for (const evName of ['pointerdown', 'pointermove', 'wheel', 'contextmenu']) {
+    for (const evName of ['pointerdown', 'pointermove', 'mousedown', 'mouseup', 'wheel', 'contextmenu']) {
       this.root.addEventListener(evName, (e) => e.stopPropagation());
     }
 
@@ -301,7 +303,13 @@ export class LightingPanel {
         copyBtn.textContent = 'Copy JSON';
       }, 1500);
     });
-    foot.append(resetBtn, copyBtn);
+    const sleighBtn = document.createElement('button');
+    sleighBtn.className = 'hud-btn';
+    sleighBtn.textContent = 'Fly Santa Sleigh';
+    sleighBtn.addEventListener('click', () => {
+      this.onFlySleigh?.();
+    });
+    foot.append(resetBtn, copyBtn, sleighBtn);
     this.bodyEl.appendChild(foot);
   }
 

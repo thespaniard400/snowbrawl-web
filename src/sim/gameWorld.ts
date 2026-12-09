@@ -1,37 +1,208 @@
+import { BotBrain } from './botBrain';
 import { createIdleInput, FighterInput, FighterSim, SimEvent, StepCallbacks, ThrowLaunchData } from './fighter';
 import { BoulderSim, SnowballSim } from './projectiles';
 import { SnowFieldSim } from './snowField';
+import { SnowMenuSim, SnowMenuWordId } from './snowMenu';
+
+export type GameMode = 'menu' | 'story' | 'versus' | 'practice';
+export type MatchPhase = 'menu' | 'playing' | 'round_over' | 'match_over';
+
+export interface TownInteractionTarget {
+  handleHits(snowballs: SnowballSim[], boulders: BoulderSim[], field: SnowFieldSim, emit: (ev: SimEvent) => void): void;
+}
 
 /**
- * Pure-TS authoritative gameplay container for Phase 2 (practice / couch co-op arena).
+ * Pure-TS authoritative match, roster, bot, snow-menu, and gameplay simulation container.
+ * Ports Source/Snowbrawl/SnowGameMode + SnowGameState rules into headless TS.
  */
 export class GameWorld {
   readonly field: SnowFieldSim;
+  readonly menu = new SnowMenuSim();
   readonly fighters: FighterSim[] = [];
   readonly snowballs: SnowballSim[] = [];
   readonly boulders: BoulderSim[] = [];
   readonly events: SimEvent[] = [];
+  readonly bots = new Map<string, BotBrain>();
 
+  mode: GameMode = 'menu';
+  matchPhase: MatchPhase = 'menu';
   coopMode = false;
+
+  // Best-of-3 round tracking
+  round = 1;
+  readonly maxRounds = 3;
+  readonly teamWins: [number, number] = [0, 0];
+  lastRoundWinner: -1 | 0 | 1 = -1;
+  readonly roundTimeLimit = 120;
+  roundTimeLeft = 120;
+  roundElapsed = 0;
+  phaseElapsed = 0;
   autoReviveSeconds = 3.5;
+
   private nextEntityId = 1;
 
-  constructor(field = new SnowFieldSim()) {
+  constructor(field = new SnowFieldSim(), initialMode: GameMode = 'menu') {
     this.field = field;
-    // P1 Red on screen-right (-X), P2 Blue on screen-left (+X) matching ArenaCam framing
-    this.fighters.push(new FighterSim('p1', 0, true, -5.0, -1.5, Math.PI * 0.5));
-    this.fighters.push(new FighterSim('p2', 1, false, 5.0, 1.5, -Math.PI * 0.5));
+    this.startMode(initialMode);
+  }
+
+  get desiredTodClock(): number {
+    if (this.mode === 'menu' || this.mode === 'practice') return 0;
+    return Math.min(2, Math.max(0, this.round - 1)); // Round 1 = 0 Day, Round 2 = 1 Evening, Round 3 = 2 Night
+  }
+
+  get isWarmup(): boolean {
+    return this.mode === 'menu';
   }
 
   getFighter(id: string): FighterSim | undefined {
     return this.fighters.find((f) => f.id === id);
   }
 
+  countStanding(team: number): number {
+    let n = 0;
+    for (const f of this.fighters) {
+      if (f.team === team && !f.knockedOut) n++;
+    }
+    return n;
+  }
+
   setCoopMode(enabled: boolean): void {
     this.coopMode = enabled;
-    const p2 = this.getFighter('p2');
-    if (p2) {
-      p2.isHuman = enabled;
+    if (this.mode === 'menu') {
+      const hasP2 = this.getFighter('p2');
+      if (enabled && !hasP2) {
+        this.fighters.push(new FighterSim('p2', 1, true, 2.2, -7.8, 0));
+      } else if (!enabled && hasP2) {
+        const idx = this.fighters.indexOf(hasP2);
+        if (idx >= 0) this.fighters.splice(idx, 1);
+      }
+      return;
+    }
+
+    if (this.mode === 'practice') {
+      const p2 = this.getFighter('p2');
+      if (p2) p2.isHuman = enabled;
+      return;
+    }
+
+    if (this.mode === 'story') {
+      const r2 = this.getFighter('r2');
+      if (r2) {
+        r2.isHuman = enabled;
+        if (enabled) this.bots.delete(r2.id);
+        else this.bots.set(r2.id, new BotBrain(r2.id, 1));
+      }
+      return;
+    }
+
+    if (this.mode === 'versus') {
+      const p2 = this.getFighter('p2');
+      if (p2) {
+        p2.isHuman = enabled;
+        if (enabled) this.bots.delete(p2.id);
+        else this.bots.set(p2.id, new BotBrain(p2.id, 3));
+      }
+    }
+  }
+
+  startMode(mode: GameMode, resetSnowField = true): void {
+    this.mode = mode;
+    if (resetSnowField) {
+      this.field.resetField();
+    }
+    this.snowballs.length = 0;
+    this.boulders.length = 0;
+    this.events.length = 0;
+    this.fighters.length = 0;
+    this.bots.clear();
+
+    this.round = 1;
+    this.teamWins[0] = 0;
+    this.teamWins[1] = 0;
+    this.lastRoundWinner = -1;
+    this.roundTimeLeft = this.roundTimeLimit;
+    this.roundElapsed = 0;
+    this.phaseElapsed = 0;
+
+    if (mode === 'menu') {
+      this.matchPhase = 'menu';
+      this.menu.reset();
+      this.fighters.push(new FighterSim('p1', 0, true, 0, -7.8, 0));
+      if (this.coopMode) {
+        this.fighters.push(new FighterSim('p2', 1, true, 2.2, -7.8, 0));
+      }
+      return;
+    }
+
+    if (mode === 'practice') {
+      this.matchPhase = 'playing';
+      this.fighters.push(new FighterSim('p1', 0, true, -5.0, -1.5, Math.PI * 0.5));
+      this.fighters.push(new FighterSim('p2', 1, this.coopMode, 5.0, 1.5, -Math.PI * 0.5));
+      return;
+    }
+
+    // Story (3v3 Co-op vs Bots) or Versus (3v3 Red vs Blue)
+    this.matchPhase = 'playing';
+    const redZ = [0, -4.0, 4.0];
+    const blueZ = [0, -4.0, 4.0];
+
+    // Red team (screen-right -X facing East +X -> yaw +PI/2)
+    this.fighters.push(new FighterSim('p1', 0, true, -6.8, redZ[0], Math.PI * 0.5));
+    if (mode === 'story' && this.coopMode) {
+      const r2 = new FighterSim('r2', 0, true, -6.8, redZ[1], Math.PI * 0.5);
+      this.fighters.push(r2);
+    } else {
+      const r2 = new FighterSim('r2', 0, false, -6.8, redZ[1], Math.PI * 0.5);
+      this.fighters.push(r2);
+      this.bots.set(r2.id, new BotBrain(r2.id, 1));
+    }
+    const r3 = new FighterSim('r3', 0, false, -6.8, redZ[2], Math.PI * 0.5);
+    this.fighters.push(r3);
+    this.bots.set(r3.id, new BotBrain(r3.id, 2));
+
+    // Blue team (screen-left +X facing West -X -> yaw -PI/2)
+    if (mode === 'versus' && this.coopMode) {
+      this.fighters.push(new FighterSim('p2', 1, true, 6.8, blueZ[0], -Math.PI * 0.5));
+    } else {
+      const b1 = new FighterSim('p2', 1, false, 6.8, blueZ[0], -Math.PI * 0.5);
+      this.fighters.push(b1);
+      this.bots.set(b1.id, new BotBrain(b1.id, 3));
+    }
+    const b2 = new FighterSim('b2', 1, false, 6.8, blueZ[1], -Math.PI * 0.5);
+    this.fighters.push(b2);
+    this.bots.set(b2.id, new BotBrain(b2.id, 4));
+    const b3 = new FighterSim('b3', 1, false, 6.8, blueZ[2], -Math.PI * 0.5);
+    this.fighters.push(b3);
+    this.bots.set(b3.id, new BotBrain(b3.id, 5));
+
+    for (const f of this.fighters) {
+      f.y = this.field.sampleHeightBilinear(f.x, f.z);
+    }
+  }
+
+  selectMenuWord(id: SnowMenuWordId): void {
+    if (id === 'Story') this.startMode('story', true);
+    else if (id === 'Versus') this.startMode('versus', true);
+    else if (id === 'Start') this.startMode('practice', true);
+  }
+
+  startNextRound(): void {
+    if (this.matchPhase !== 'round_over') return;
+    this.round++;
+    this.matchPhase = 'playing';
+    this.roundTimeLeft = this.roundTimeLimit;
+    this.roundElapsed = 0;
+    this.phaseElapsed = 0;
+    this.lastRoundWinner = -1;
+    this.snowballs.length = 0;
+    this.boulders.length = 0;
+
+    for (const f of this.fighters) {
+      f.revive(this.field); // spawns on top of persistent snow field
+    }
+    for (const bot of this.bots.values()) {
+      bot.resetForRound();
     }
   }
 
@@ -44,12 +215,37 @@ export class GameWorld {
   }
 
   resetAll(): void {
-    this.field.resetField();
-    this.reviveAll();
+    if (this.mode === 'story' || this.mode === 'versus') {
+      this.startMode(this.mode, true);
+    } else {
+      this.field.resetField();
+      this.reviveAll();
+    }
     this.events.length = 0;
   }
 
-  step(dt: number, inputs: Record<string, FighterInput>): void {
+  private endRound(winner: -1 | 0 | 1): void {
+    this.lastRoundWinner = winner;
+    if (winner === 0 || winner === 1) {
+      this.teamWins[winner]++;
+    }
+    for (const f of this.fighters) {
+      f.cancelPacking();
+      f.stopRolling(this.field, true);
+      if (winner >= 0 && f.team === winner && !f.knockedOut) {
+        f.celebrating = true;
+      }
+    }
+    this.phaseElapsed = 0;
+    const seriesDecided = this.teamWins[0] >= 2 || this.teamWins[1] >= 2 || this.round >= this.maxRounds;
+    this.matchPhase = seriesDecided ? 'match_over' : 'round_over';
+  }
+
+  step(
+    dt: number,
+    humanInputs: Record<string, FighterInput>,
+    townTargets: readonly TownInteractionTarget[] = []
+  ): void {
     const clampedDt = Math.min(Math.max(dt, 0), 0.05);
     if (clampedDt <= 0) return;
 
@@ -67,26 +263,81 @@ export class GameWorld {
       },
     };
 
+    // Map human inputs cleanly (handles coop P2 mapped to r2 in story vs p2 in versus)
+    const p2HumanInput = humanInputs['p2'];
+
     for (const f of this.fighters) {
-      const inp = inputs[f.id] ?? createIdleInput(f.aimYaw);
+      let inp: FighterInput;
+      if (f.isHuman) {
+        if (f.id === 'p1') {
+          inp = humanInputs['p1'] ?? createIdleInput(f.aimYaw);
+        } else {
+          inp = humanInputs[f.id] ?? p2HumanInput ?? createIdleInput(f.aimYaw);
+        }
+      } else if (this.matchPhase === 'playing') {
+        const bot = this.bots.get(f.id);
+        inp = bot ? bot.step(clampedDt, f, this.field, this.fighters) : createIdleInput(f.aimYaw);
+      } else {
+        inp = createIdleInput(f.aimYaw);
+      }
+
+      const prevHits = f.hitsTaken;
       f.step(clampedDt, inp, this.field, cb);
-      if (this.autoReviveSeconds > 0 && f.knockedOut && f.capturedByBoulderId === null && f.koTimer >= this.autoReviveSeconds) {
+
+      // Menu warmup: snowball puffs hit kids without knocking them out!
+      if (this.isWarmup) {
+        if (f.hitsTaken > prevHits) f.hitsTaken = 0;
+        if (f.knockedOut) f.revive(this.field, f.x, f.z, f.yaw);
+      } else if (this.mode === 'practice' && this.autoReviveSeconds > 0 && f.knockedOut && f.capturedByBoulderId === null && f.koTimer >= this.autoReviveSeconds) {
         f.revive(this.field);
       }
     }
 
+    // Step projectiles & check fighters
     for (const ball of this.snowballs) {
       ball.step(clampedDt, this.field, this.fighters, emit);
     }
-    for (let i = this.snowballs.length - 1; i >= 0; i--) {
-      if (!this.snowballs[i].alive) this.snowballs.splice(i, 1);
-    }
-
     for (const boulder of this.boulders) {
       boulder.step(clampedDt, this.field, this.fighters, emit);
     }
+
+    // Check living town interactions (cars & pedestrians)
+    for (const t of townTargets) {
+      t.handleHits(this.snowballs, this.boulders, this.field, emit);
+    }
+
+    for (let i = this.snowballs.length - 1; i >= 0; i--) {
+      if (!this.snowballs[i].alive) this.snowballs.splice(i, 1);
+    }
     for (let i = this.boulders.length - 1; i >= 0; i--) {
       if (!this.boulders[i].alive) this.boulders.splice(i, 1);
+    }
+
+    // Menu selection check (walk onto word + jump)
+    if (this.matchPhase === 'menu') {
+      const picked = this.menu.step(clampedDt, this.fighters);
+      if (picked) {
+        this.selectMenuWord(picked);
+      }
+      return;
+    }
+
+    // Match round timer & elimination check (Story / Versus)
+    if ((this.mode === 'story' || this.mode === 'versus') && this.matchPhase === 'playing') {
+      this.roundElapsed += clampedDt;
+      this.roundTimeLeft = Math.max(0, this.roundTimeLeft - clampedDt);
+
+      const redAlive = this.countStanding(0);
+      const blueAlive = this.countStanding(1);
+      if (redAlive === 0 || blueAlive === 0) {
+        const winner: -1 | 0 | 1 = redAlive > blueAlive ? 0 : blueAlive > redAlive ? 1 : -1;
+        this.endRound(winner);
+      } else if (this.roundTimeLeft <= 0) {
+        const winner: -1 | 0 | 1 = redAlive > blueAlive ? 0 : blueAlive > redAlive ? 1 : -1;
+        this.endRound(winner);
+      }
+    } else if (this.matchPhase === 'round_over' || this.matchPhase === 'match_over') {
+      this.phaseElapsed += clampedDt;
     }
   }
 
