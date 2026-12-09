@@ -636,142 +636,8 @@ export class FighterSim {
     }
     this.prevThrowHeld = input.throwHeld;
 
-    // 6) Tank rolling steering + forced momentum
-    let targetVx = 0;
-    let targetVz = 0;
-
-    if (this.rolling) {
-      this.rollWobbleTime += dt;
-      this.rollElapsed += dt;
-      const alpha = this.getRollFraction();
-      const turnRate = lerp(this.rollTurnRateDeg, this.rollTurnRateDeg * 0.6, alpha);
-      const speed01 = clamp(this.horizontalSpeed / Math.max(this.walkSpeed * 0.5, 0.01), 0, 1);
-      const wobbleDeg =
-        lerp(this.rollWobbleDeg * 0.35, this.rollWobbleDeg, alpha) *
-        speed01 *
-        (Math.sin(this.rollWobbleTime * 2.7) + 0.5 * Math.sin(this.rollWobbleTime * 6.1 + 1.3)) *
-        2.2;
-      // Right turn (turnInput > 0) decreases yaw around +Y in Three.js (+Z fwd, -X right)
-      this.aimYaw = wrapAngle(this.aimYaw - ((input.turnInput * turnRate + wobbleDeg) * Math.PI * dt) / 180);
-
-      const ramp = clamp(this.rollElapsed / Math.max(this.rollRampTime, 0.01), 0, 1);
-      const smoothRamp = ramp * ramp * (3 - 2 * ramp);
-      const moveScale = lerp(this.rollStartInput, 1.0, smoothRamp);
-      const speed = this.walkSpeed * this.rollTopSpeed * moveScale;
-      const fwdX = Math.sin(this.yaw);
-      const fwdZ = Math.cos(this.yaw);
-      targetVx = fwdX * speed;
-      targetVz = fwdZ * speed;
-    } else if (this.stunLeft > 0) {
-      // Dazed from roll crash: preserve knockback with mild air/ground damping
-      targetVx = this.vx * Math.exp(-3.0 * dt);
-      targetVz = this.vz * Math.exp(-3.0 * dt);
-    } else if (!this.packing && !this.building && !this.celebrating) {
-      const mLen = Math.hypot(input.moveX, input.moveZ);
-      if (mLen > 0.05) {
-        const scale = Math.min(1, mLen);
-        targetVx = (input.moveX / mLen) * this.walkSpeed * scale;
-        targetVz = (input.moveZ / mLen) * this.walkSpeed * scale;
-      }
-    }
-
-    // Rotate body toward aimYaw
-    if (!this.celebrating && this.stunLeft <= 0) {
-      const maxRotRate = ((this.rolling ? this.rollBodyTurnRateDeg : 1080) * Math.PI) / 180;
-      this.yaw = stepTowardsAngle(this.yaw, this.aimYaw, maxRotRate * dt);
-    }
-
-    // 7) Horizontal integration + snow-wall slope blocking
-    if (this.stunLeft > 0) {
-      this.vx = targetVx;
-      this.vz = targetVz;
-    } else {
-      const accel = this.grounded ? 18 : 6;
-      const blend = 1 - Math.exp(-accel * dt);
-      this.vx = lerp(this.vx, targetVx, blend);
-      this.vz = lerp(this.vz, targetVz, blend);
-    }
-
-    const prevX = this.x;
-    const prevZ = this.z;
-    let nextX = this.x + this.vx * dt;
-    let nextZ = this.z + this.vz * dt;
-
-    // Snow steepness slide against tall fort walls when grounded
-    if (this.grounded) {
-      const currH = field.sampleHeightBilinear(this.x, this.z);
-      const candH = field.sampleHeightBilinear(nextX, nextZ);
-      const moveDist = Math.hypot(nextX - this.x, nextZ - this.z);
-      if (candH - currH > this.maxStepHeight || (moveDist > 1e-4 && (candH - currH) / moveDist > 1.15 && candH > currH + 0.08)) {
-        // Compute local height gradient and project step tangent to contour
-        const eps = 0.18;
-        const gx = (field.sampleHeightBilinear(nextX + eps, nextZ) - field.sampleHeightBilinear(nextX - eps, nextZ)) / (2 * eps);
-        const gz = (field.sampleHeightBilinear(nextX, nextZ + eps) - field.sampleHeightBilinear(nextX, nextZ - eps)) / (2 * eps);
-        const gLen = Math.hypot(gx, gz);
-        if (gLen > 1e-4) {
-          const nx = gx / gLen;
-          const nz = gz / gLen;
-          const stepX = nextX - this.x;
-          const stepZ = nextZ - this.z;
-          const into = stepX * nx + stepZ * nz;
-          if (into > 0) {
-            const slideX = this.x + (stepX - nx * into);
-            const slideZ = this.z + (stepZ - nz * into);
-            if (field.sampleHeightBilinear(slideX, slideZ) <= currH + this.maxStepHeight) {
-              nextX = slideX;
-              nextZ = slideZ;
-            } else {
-              nextX = this.x;
-              nextZ = this.z;
-            }
-          }
-        }
-      }
-    }
-
-    const [clampedX, clampedZ] = clampToArena(nextX, nextZ, this.capsuleRadius);
-    this.x = clampedX;
-    this.z = clampedZ;
-
-    // 8) Vertical integration & jump + keepOnSnow
-    if (
-      input.jumpPressed &&
-      !this.prevJumpPressed &&
-      this.grounded &&
-      !this.packing &&
-      !this.building &&
-      !this.rolling &&
-      this.stunLeft <= 0 &&
-      !this.celebrating
-    ) {
-      this.vy = this.jumpVelocity;
-      this.grounded = false;
-    }
-    this.prevJumpPressed = input.jumpPressed;
-
-    if (!this.grounded) {
-      this.vy -= this.gravity * dt;
-    }
-    this.y += this.vy * dt;
-
-    const surfH = field.sampleHeightBilinear(this.x, this.z);
-    if (this.y <= surfH + 0.02 && this.vy <= 0) {
-      this.y = surfH;
-      this.vy = 0;
-      this.grounded = true;
-    } else if (this.grounded) {
-      const drop = this.y - surfH;
-      if (drop <= 0.18) {
-        this.y = surfH; // hug gentle slopes down
-      } else {
-        this.grounded = false;
-      }
-    }
-    if (this.y < surfH) {
-      this.y = surfH;
-      if (this.vy < 0) this.vy = 0;
-      this.grounded = true;
-    }
+    // 6-8) Shared locomotion, slope blocking & jumping
+    const { prevX, prevZ } = this.integrateLocomotion(dt, input, field);
 
     // 9) Roll growth, snow scoop & crash check
     if (this.rolling) {
@@ -825,6 +691,157 @@ export class FighterSim {
     } else if (this.horizontalSpeed <= 0.6) {
       this.stepDist = 0.6;
     }
+  }
+
+  /**
+   * Read-only client-side locomotion prediction & reconciliation replay.
+   * Mirrors `step()` movement, slope sliding, jumping, and terrain hugging without mutating `field` or emitting events.
+   */
+  stepPredictedLocomotion(dt: number, input: FighterInput, field: SnowFieldSim): void {
+    if (dt <= 0 || this.knockedOut || this.capturedByBoulderId !== null || this.celebrating) {
+      this.prevJumpPressed = input.jumpPressed;
+      return;
+    }
+    if (this.stunLeft > 0) {
+      this.stunLeft = Math.max(0, this.stunLeft - dt);
+    }
+    if (!this.rolling && this.stunLeft <= 0 && input.hasAim) {
+      this.aimYaw = input.aimYaw;
+    }
+    this.integrateLocomotion(dt, input, field);
+  }
+
+  private integrateLocomotion(dt: number, input: FighterInput, field: SnowFieldSim): { prevX: number; prevZ: number } {
+    let targetVx = 0;
+    let targetVz = 0;
+
+    if (this.rolling) {
+      this.rollWobbleTime += dt;
+      this.rollElapsed += dt;
+      const alpha = this.getRollFraction();
+      const turnRate = lerp(this.rollTurnRateDeg, this.rollTurnRateDeg * 0.6, alpha);
+      const speed01 = clamp(this.horizontalSpeed / Math.max(this.walkSpeed * 0.5, 0.01), 0, 1);
+      const wobbleDeg =
+        lerp(this.rollWobbleDeg * 0.35, this.rollWobbleDeg, alpha) *
+        speed01 *
+        (Math.sin(this.rollWobbleTime * 2.7) + 0.5 * Math.sin(this.rollWobbleTime * 6.1 + 1.3)) *
+        2.2;
+      this.aimYaw = wrapAngle(this.aimYaw - ((input.turnInput * turnRate + wobbleDeg) * Math.PI * dt) / 180);
+
+      const ramp = clamp(this.rollElapsed / Math.max(this.rollRampTime, 0.01), 0, 1);
+      const smoothRamp = ramp * ramp * (3 - 2 * ramp);
+      const moveScale = lerp(this.rollStartInput, 1.0, smoothRamp);
+      const speed = this.walkSpeed * this.rollTopSpeed * moveScale;
+      const fwdX = Math.sin(this.yaw);
+      const fwdZ = Math.cos(this.yaw);
+      targetVx = fwdX * speed;
+      targetVz = fwdZ * speed;
+    } else if (this.stunLeft > 0) {
+      targetVx = this.vx * Math.exp(-3.0 * dt);
+      targetVz = this.vz * Math.exp(-3.0 * dt);
+    } else if (!this.packing && !this.building && !this.celebrating) {
+      const mLen = Math.hypot(input.moveX, input.moveZ);
+      if (mLen > 0.05) {
+        const scale = Math.min(1, mLen);
+        targetVx = (input.moveX / mLen) * this.walkSpeed * scale;
+        targetVz = (input.moveZ / mLen) * this.walkSpeed * scale;
+      }
+    }
+
+    if (!this.celebrating && this.stunLeft <= 0) {
+      const maxRotRate = ((this.rolling ? this.rollBodyTurnRateDeg : 1080) * Math.PI) / 180;
+      this.yaw = stepTowardsAngle(this.yaw, this.aimYaw, maxRotRate * dt);
+    }
+
+    if (this.stunLeft > 0) {
+      this.vx = targetVx;
+      this.vz = targetVz;
+    } else {
+      const accel = this.grounded ? 18 : 6;
+      const blend = 1 - Math.exp(-accel * dt);
+      this.vx = lerp(this.vx, targetVx, blend);
+      this.vz = lerp(this.vz, targetVz, blend);
+    }
+
+    const prevX = this.x;
+    const prevZ = this.z;
+    let nextX = this.x + this.vx * dt;
+    let nextZ = this.z + this.vz * dt;
+
+    if (this.grounded) {
+      const currH = field.sampleHeightBilinear(this.x, this.z);
+      const candH = field.sampleHeightBilinear(nextX, nextZ);
+      const moveDist = Math.hypot(nextX - this.x, nextZ - this.z);
+      if (candH - currH > this.maxStepHeight || (moveDist > 1e-4 && (candH - currH) / moveDist > 1.15 && candH > currH + 0.08)) {
+        const eps = 0.18;
+        const gx = (field.sampleHeightBilinear(nextX + eps, nextZ) - field.sampleHeightBilinear(nextX - eps, nextZ)) / (2 * eps);
+        const gz = (field.sampleHeightBilinear(nextX, nextZ + eps) - field.sampleHeightBilinear(nextX, nextZ - eps)) / (2 * eps);
+        const gLen = Math.hypot(gx, gz);
+        if (gLen > 1e-4) {
+          const nx = gx / gLen;
+          const nz = gz / gLen;
+          const stepX = nextX - this.x;
+          const stepZ = nextZ - this.z;
+          const into = stepX * nx + stepZ * nz;
+          if (into > 0) {
+            const slideX = this.x + (stepX - nx * into);
+            const slideZ = this.z + (stepZ - nz * into);
+            if (field.sampleHeightBilinear(slideX, slideZ) <= currH + this.maxStepHeight) {
+              nextX = slideX;
+              nextZ = slideZ;
+            } else {
+              nextX = this.x;
+              nextZ = this.z;
+            }
+          }
+        }
+      }
+    }
+
+    const [clampedX, clampedZ] = clampToArena(nextX, nextZ, this.capsuleRadius);
+    this.x = clampedX;
+    this.z = clampedZ;
+
+    if (
+      input.jumpPressed &&
+      !this.prevJumpPressed &&
+      this.grounded &&
+      !this.packing &&
+      !this.building &&
+      !this.rolling &&
+      this.stunLeft <= 0 &&
+      !this.celebrating
+    ) {
+      this.vy = this.jumpVelocity;
+      this.grounded = false;
+    }
+    this.prevJumpPressed = input.jumpPressed;
+
+    if (!this.grounded) {
+      this.vy -= this.gravity * dt;
+    }
+    this.y += this.vy * dt;
+
+    const surfH = field.sampleHeightBilinear(this.x, this.z);
+    if (this.y <= surfH + 0.02 && this.vy <= 0) {
+      this.y = surfH;
+      this.vy = 0;
+      this.grounded = true;
+    } else if (this.grounded) {
+      const drop = this.y - surfH;
+      if (drop <= 0.18) {
+        this.y = surfH;
+      } else {
+        this.grounded = false;
+      }
+    }
+    if (this.y < surfH) {
+      this.y = surfH;
+      if (this.vy < 0) this.vy = 0;
+      this.grounded = true;
+    }
+
+    return { prevX, prevZ };
   }
 
   private checkRollCrash(field: SnowFieldSim, emit: (ev: SimEvent) => void): void {

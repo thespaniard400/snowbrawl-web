@@ -29,6 +29,7 @@ export interface NetPlayerInfo {
   fighterId: string;
   ready: boolean;
   vote: OnlineMatchMode | null;
+  ack: number;
 }
 
 export interface NetFighterSnap {
@@ -41,7 +42,9 @@ export interface NetFighterSnap {
   yw: number; // yaw
   ay: number; // aimYaw
   vx: number;
+  vy: number;
   vz: number;
+  gd: 0 | 1; // grounded
   ht: number; // hitsTaken
   am: number; // snowballs
   pk: number; // packProgress 0..1

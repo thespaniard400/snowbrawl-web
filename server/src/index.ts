@@ -42,6 +42,7 @@ interface RoomPlayer {
   ready: boolean;
   vote: OnlineMatchMode | null;
   wasThrowHeld: boolean;
+  pendingJump: boolean;
   joinedAt: number;
   input: FighterInput;
   lastInputSeq: number;
@@ -49,7 +50,6 @@ interface RoomPlayer {
 
 const SIM_HZ = 30;
 const SIM_DT = 1 / SIM_HZ;
-const SNAP_EVERY_MS = 50; // 20 Hz world snapshot broadcast
 const ROUND_TIME_LIMIT = 120;
 const MAX_ROUNDS = 3;
 const ROUND_OVER_AUTO_NEXT = 4.5;
@@ -175,7 +175,6 @@ export class SnowbrawlRoom extends DurableObject<Env> {
   private nextPlayerSeq = 1;
   private tickTimer: ReturnType<typeof setInterval> | null = null;
   private lastTickMs = 0;
-  private lastSnapAtMs = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -258,17 +257,13 @@ export class SnowbrawlRoom extends DurableObject<Env> {
   private startTicker(): void {
     if (this.tickTimer !== null) return;
     this.lastTickMs = Date.now();
-    this.lastSnapAtMs = 0;
     this.tickTimer = setInterval(() => {
       const now = Date.now();
       const dt = Math.min(Math.max((now - this.lastTickMs) / 1000, 0.005), 0.05);
       this.lastTickMs = now;
       this.stepSimulation(dt);
-      if (now - this.lastSnapAtMs >= SNAP_EVERY_MS) {
-        this.lastSnapAtMs = now;
-        this.broadcastSnapshot();
-      }
-    }, Math.round(SIM_DT * 1000));
+      this.broadcastSnapshot();
+    }, 30);
   }
 
   private stopTicker(): void {
@@ -308,6 +303,7 @@ export class SnowbrawlRoom extends DurableObject<Env> {
       p.ready = false;
       p.vote = null;
       p.wasThrowHeld = false;
+      p.pendingJump = false;
       const spot = this.lobbySpawnSpot(idx++);
       const fid = `p_${p.id}`;
       p.fighterId = fid;
@@ -386,6 +382,7 @@ export class SnowbrawlRoom extends DurableObject<Env> {
         p.ready = false;
         p.vote = null;
         p.wasThrowHeld = false;
+        p.pendingJump = false;
         if (redHumans.length < MAX_TEAM_HUMANS) {
           p.team = 0;
           redHumans.push(p);
@@ -399,6 +396,7 @@ export class SnowbrawlRoom extends DurableObject<Env> {
         p.ready = false;
         p.vote = null;
         p.wasThrowHeld = false;
+        p.pendingJump = false;
         if (p.team === 0 && redHumans.length < MAX_TEAM_HUMANS) redHumans.push(p);
         else if (p.team === 1 && blueHumans.length < MAX_TEAM_HUMANS) blueHumans.push(p);
         else if (redHumans.length < MAX_TEAM_HUMANS) {
@@ -511,7 +509,13 @@ export class SnowbrawlRoom extends DurableObject<Env> {
     for (const f of this.fighters) {
       let inp: FighterInput;
       if (f.isHuman) {
-        inp = playerByFighter.get(f.id)?.input ?? createIdleInput(f.aimYaw);
+        const pl = playerByFighter.get(f.id);
+        if (pl) {
+          inp = pl.pendingJump ? { ...pl.input, jumpPressed: true } : pl.input;
+          pl.pendingJump = false;
+        } else {
+          inp = createIdleInput(f.aimYaw);
+        }
       } else if (this.phase === 'lobby') {
         const ml = this.menuLobbers.get(f.id);
         inp = ml ? ml.step(dt, f, this.fighters) : createIdleInput(f.aimYaw);
@@ -624,6 +628,7 @@ export class SnowbrawlRoom extends DurableObject<Env> {
         fighterId: p.fighterId,
         ready: p.ready,
         vote: p.vote,
+        ack: p.lastInputSeq,
       });
     }
 
@@ -637,7 +642,9 @@ export class SnowbrawlRoom extends DurableObject<Env> {
       yw: r3(f.yaw),
       ay: r3(f.aimYaw),
       vx: r2(f.vx),
+      vy: r2(f.vy),
       vz: r2(f.vz),
+      gd: f.grounded ? 1 : 0,
       ht: f.hitsTaken,
       am: f.snowballs,
       pk: r2(f.getPackProgress()),
@@ -770,6 +777,7 @@ export class SnowbrawlRoom extends DurableObject<Env> {
       ready: false,
       vote: null,
       wasThrowHeld: false,
+      pendingJump: false,
       joinedAt,
       input: createIdleInput(team === 0 ? Math.PI * 0.5 : -Math.PI * 0.5),
       lastInputSeq: -1,
@@ -860,13 +868,15 @@ export class SnowbrawlRoom extends DurableObject<Env> {
       const seq = Number(parsed.seq) | 0;
       if (seq < player.lastInputSeq) return;
       player.lastInputSeq = seq;
+      const jp = Boolean(parsed.jp);
+      if (jp) player.pendingJump = true;
       player.input = {
         moveX: clamp(parsed.mx, -1, 1),
         moveZ: clamp(parsed.mz, -1, 1),
         aimYaw: Number.isFinite(parsed.ay) ? parsed.ay : 0,
         hasAim: Boolean(parsed.ha),
         turnInput: clamp(parsed.ti, -1, 1),
-        jumpPressed: Boolean(parsed.jp),
+        jumpPressed: jp,
         throwHeld: Boolean(parsed.th),
         rollHeld: Boolean(parsed.rh),
         packHeld: Boolean(parsed.ph),

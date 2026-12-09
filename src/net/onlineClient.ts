@@ -81,6 +81,8 @@ export class OnlineClient {
   private inputSeq = 0;
   private lastSendAtMs = 0;
   private prevInputKey = '';
+  private prevMoveKey = '';
+  private prevAimYaw = 0;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
 
   private readonly pendingEvents: SimEvent[] = [];
@@ -88,6 +90,14 @@ export class OnlineClient {
   private readonly simBalls = new Map<number, SnowballSim>();
   private readonly simBoulders = new Map<number, BoulderSim>();
   private snowFieldRef: SnowFieldSim | null = null;
+
+  private localPred: FighterSim | null = null;
+  private readonly pendingInputs: Array<{ seq: number; dt: number; input: FighterInput }> = [];
+  private errX = 0;
+  private errY = 0;
+  private errZ = 0;
+  private lastPredPhase: string | null = null;
+  private lastPredFighterId: string | null = null;
 
   onStatusChange?: () => void;
   onSnap?: (snap: NetWorldSnap) => void;
@@ -195,6 +205,16 @@ export class OnlineClient {
     this.simBalls.clear();
     this.simBoulders.clear();
     this.pendingEvents.length = 0;
+    this.localPred = null;
+    this.pendingInputs.length = 0;
+    this.errX = 0;
+    this.errY = 0;
+    this.errZ = 0;
+    this.prevInputKey = '';
+    this.prevMoveKey = '';
+    this.prevAimYaw = 0;
+    this.lastPredPhase = null;
+    this.lastPredFighterId = null;
   }
 
   disconnect(): void {
@@ -272,6 +292,70 @@ export class OnlineClient {
       }
     }
 
+    if (me && this.pendingInputs.length > 0) {
+      let drop = 0;
+      while (drop < this.pendingInputs.length && this.pendingInputs[drop].seq <= me.ack) {
+        drop++;
+      }
+      if (drop > 0) {
+        this.pendingInputs.splice(0, drop);
+      }
+    }
+
+    const nf = this.localFighterId ? snap.fighters.find((f) => f.id === this.localFighterId) : undefined;
+    if (
+      nf &&
+      this.localPred &&
+      this.localPred.id === nf.id &&
+      snap.phase === this.lastPredPhase &&
+      this.lastPredFighterId === this.localFighterId &&
+      nf.ko === 0 &&
+      nf.cb === null &&
+      nf.cl === 0 &&
+      this.snowFieldRef
+    ) {
+      const prevVisX = this.localPred.x + this.errX;
+      const prevVisY = this.localPred.y + this.errY;
+      const prevVisZ = this.localPred.z + this.errZ;
+
+      this.localPred.x = nf.x;
+      this.localPred.y = nf.y;
+      this.localPred.z = nf.z;
+      this.localPred.yaw = nf.yw;
+      applyNetFighterFields(this.localPred, nf, false);
+
+      for (const p of this.pendingInputs) {
+        this.localPred.stepPredictedLocomotion(p.dt, p.input, this.snowFieldRef);
+      }
+
+      const dx = prevVisX - this.localPred.x;
+      const dy = prevVisY - this.localPred.y;
+      const dz = prevVisZ - this.localPred.z;
+      const errDist = Math.hypot(dx, dy, dz);
+      if (errDist > 2.8) {
+        this.errX = 0;
+        this.errY = 0;
+        this.errZ = 0;
+        this.pendingInputs.length = 0;
+      } else if (errDist > 0.015) {
+        this.errX = dx;
+        this.errY = dy;
+        this.errZ = dz;
+      } else {
+        this.errX = 0;
+        this.errY = 0;
+        this.errZ = 0;
+      }
+    } else {
+      this.localPred = null;
+      this.pendingInputs.length = 0;
+      this.errX = 0;
+      this.errY = 0;
+      this.errZ = 0;
+    }
+    this.lastPredPhase = snap.phase;
+    this.lastPredFighterId = this.localFighterId;
+
     if (snap.events && snap.events.length > 0) {
       for (const ev of snap.events) {
         if (this.pendingEvents.length < 96) {
@@ -283,13 +367,22 @@ export class OnlineClient {
     this.onSnap?.(snap);
   }
 
+  getCurrentFighters(): FighterSim[] {
+    return Array.from(this.simFighters.values());
+  }
+
   sendInput(input: FighterInput): void {
     if (!this.isConnected) return;
     const now = performance.now();
     const edgeKey = `${input.jumpPressed ? 1 : 0}${input.throwHeld ? 1 : 0}${input.rollHeld ? 1 : 0}${input.packHeld ? 1 : 0}${input.buildHeld ? 1 : 0}`;
-    const hasEdge = edgeKey !== this.prevInputKey;
-    if (!hasEdge && now - this.lastSendAtMs < 33) return;
+    const moveKey = `${Math.round(input.moveX * 20)},${Math.round(input.moveZ * 20)}`;
+    const aimChanged = Math.abs(Math.atan2(Math.sin(input.aimYaw - this.prevAimYaw), Math.cos(input.aimYaw - this.prevAimYaw))) > 0.04;
+    const hasImmediateEdge = edgeKey !== this.prevInputKey || moveKey !== this.prevMoveKey;
+    const minGap = aimChanged ? 16 : 33;
+    if (!hasImmediateEdge && now - this.lastSendAtMs < minGap) return;
     this.prevInputKey = edgeKey;
+    this.prevMoveKey = moveKey;
+    this.prevAimYaw = input.aimYaw;
     this.lastSendAtMs = now;
     this.send({
       t: 'i',
@@ -344,7 +437,10 @@ export class OnlineClient {
    * Produces smoothly interpolated FighterSim, SnowballSim, BoulderSim arrays
    * compatible with existing KidRig and ProjectileRenderer.
    */
-  syncRenderModels(dt: number): {
+  syncRenderModels(
+    dt: number,
+    localInput?: FighterInput
+  ): {
     fighters: FighterSim[];
     snowballs: SnowballSim[];
     boulders: BoulderSim[];
@@ -354,7 +450,8 @@ export class OnlineClient {
       return { fighters: [], snowballs: [], boulders: [] };
     }
 
-    const alpha = Math.min(1, dt * 18);
+    const remoteAlpha = 1 - Math.exp(-20 * dt);
+    const ballAlpha = 1 - Math.exp(-26 * dt);
     const liveFighterIds = new Set<string>();
     const fightersOut: FighterSim[] = [];
 
@@ -365,24 +462,74 @@ export class OnlineClient {
         f = new FighterSim(nf.id, nf.t, nf.h === 1, nf.x, nf.z, nf.yw);
         f.y = nf.y;
         this.simFighters.set(nf.id, f);
-      } else {
-        const jumpDist = Math.hypot(nf.x - f.x, nf.z - f.z);
-        if (jumpDist > 3.5) {
+      }
+
+      if (nf.id === this.localFighterId) {
+        const predEligible = nf.ko === 0 && nf.cb === null && nf.cl === 0 && Boolean(this.snowFieldRef);
+        if (!predEligible) {
+          this.localPred = null;
+          this.pendingInputs.length = 0;
+          this.errX = 0;
+          this.errY = 0;
+          this.errZ = 0;
           f.x = nf.x;
           f.y = nf.y;
           f.z = nf.z;
           f.yaw = nf.yw;
+          applyNetFighterFields(f, nf, false);
         } else {
-          f.x += (nf.x - f.x) * alpha;
-          f.y += (nf.y - f.y) * alpha;
-          f.z += (nf.z - f.z) * alpha;
-          let dyaw = nf.yw - f.yaw;
-          while (dyaw > Math.PI) dyaw -= Math.PI * 2;
-          while (dyaw < -Math.PI) dyaw += Math.PI * 2;
-          f.yaw += dyaw * alpha;
+          if (!this.localPred || this.localPred.id !== nf.id) {
+            this.localPred = new FighterSim(nf.id, nf.t, nf.h === 1, nf.x, nf.z, nf.yw);
+            this.localPred.y = nf.y;
+            applyNetFighterFields(this.localPred, nf, false);
+            this.errX = 0;
+            this.errY = 0;
+            this.errZ = 0;
+          }
+          if (localInput && this.snowFieldRef) {
+            const stepDt = Math.min(Math.max(dt, 0), 0.05);
+            this.localPred.stepPredictedLocomotion(stepDt, localInput, this.snowFieldRef);
+            this.pendingInputs.push({ seq: this.inputSeq, dt: stepDt, input: { ...localInput } });
+            if (this.pendingInputs.length > 90) {
+              this.pendingInputs.shift();
+            }
+          }
+          const errDecay = Math.exp(-16 * dt);
+          this.errX *= errDecay;
+          this.errY *= errDecay;
+          this.errZ *= errDecay;
+
+          applyNetFighterFields(f, nf, true);
+          f.x = this.localPred.x + this.errX;
+          f.y = this.localPred.y + this.errY;
+          f.z = this.localPred.z + this.errZ;
+          f.vx = this.localPred.vx;
+          f.vy = this.localPred.vy;
+          f.vz = this.localPred.vz;
+          f.yaw = this.localPred.yaw;
+          f.aimYaw = this.localPred.aimYaw;
+          f.grounded = this.localPred.grounded;
         }
+        fightersOut.push(f);
+        continue;
       }
-      applyNetFighterFields(f, nf);
+
+      const jumpDist = Math.hypot(nf.x - f.x, nf.z - f.z);
+      if (jumpDist > 3.5) {
+        f.x = nf.x;
+        f.y = nf.y;
+        f.z = nf.z;
+        f.yaw = nf.yw;
+      } else {
+        f.x += (nf.x - f.x) * remoteAlpha;
+        f.y += (nf.y - f.y) * remoteAlpha;
+        f.z += (nf.z - f.z) * remoteAlpha;
+        let dyaw = nf.yw - f.yaw;
+        while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+        while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+        f.yaw += dyaw * remoteAlpha;
+      }
+      applyNetFighterFields(f, nf, false);
       fightersOut.push(f);
     }
     for (const id of this.simFighters.keys()) {
@@ -405,9 +552,9 @@ export class OnlineClient {
         });
         this.simBalls.set(nb.id, b);
       } else {
-        b.x += (nb.x - b.x) * Math.min(1, dt * 24);
-        b.y += (nb.y - b.y) * Math.min(1, dt * 24);
-        b.z += (nb.z - b.z) * Math.min(1, dt * 24);
+        b.x += (nb.x - b.x) * ballAlpha;
+        b.y += (nb.y - b.y) * ballAlpha;
+        b.z += (nb.z - b.z) * ballAlpha;
         b.vx = nb.vx;
         b.vy = nb.vy;
         b.vz = nb.vz;
@@ -428,9 +575,9 @@ export class OnlineClient {
         b.spinRad = nb.sr;
         this.simBoulders.set(nb.id, b);
       } else {
-        b.x += (nb.x - b.x) * Math.min(1, dt * 22);
-        b.y += (nb.y - b.y) * Math.min(1, dt * 22);
-        b.z += (nb.z - b.z) * Math.min(1, dt * 22);
+        b.x += (nb.x - b.x) * ballAlpha;
+        b.y += (nb.y - b.y) * ballAlpha;
+        b.z += (nb.z - b.z) * ballAlpha;
         b.radius = nb.r;
         b.spinRad = nb.sr;
       }
@@ -444,12 +591,16 @@ export class OnlineClient {
   }
 }
 
-function applyNetFighterFields(f: FighterSim, nf: NetFighterSnap): void {
+function applyNetFighterFields(f: FighterSim, nf: NetFighterSnap, preservePredictedLocomotion = false): void {
   f.team = nf.t;
   f.isHuman = nf.h === 1;
-  f.aimYaw = nf.ay;
-  f.vx = nf.vx;
-  f.vz = nf.vz;
+  if (!preservePredictedLocomotion) {
+    f.aimYaw = nf.ay;
+    f.vx = nf.vx;
+    f.vy = nf.vy;
+    f.vz = nf.vz;
+    f.grounded = nf.gd === 1;
+  }
   f.hitsTaken = nf.ht;
   f.snowballs = nf.am;
   f.packing = nf.pk > 0;

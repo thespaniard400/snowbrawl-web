@@ -781,12 +781,13 @@ async function main(): Promise<void> {
       traffic.step(dt, emitTownEvent, crowd.people);
       crowd.step(dt, traffic);
 
-      const renderModels = online.syncRenderModels(dt);
       const localFid = online.localFighterId ?? 'p1';
-      const inputs = inputMgr.sample(renderModels.fighters, localFid);
-      if (inputMgr.enabled) {
-        online.sendInput(inputs[localFid] ?? inputs['p1']);
+      const inputs = inputMgr.sample(online.getCurrentFighters(), localFid);
+      const localInput = inputs[localFid] ?? inputs['p1'];
+      if (inputMgr.enabled && localInput) {
+        online.sendInput(localInput);
       }
+      const renderModels = online.syncRenderModels(dt, inputMgr.enabled ? localInput : undefined);
 
       traffic.handleHits(renderModels.snowballs, renderModels.boulders, sim, emitTownEvent);
       crowd.handleHits(renderModels.snowballs, renderModels.boulders, sim, emitTownEvent);
@@ -826,7 +827,6 @@ async function main(): Promise<void> {
       world.menu.hoveredId = hoveredWord;
 
       if (inLobby) {
-        const localInput = inputs[localFid] ?? inputs['p1'];
         const throwNow = Boolean(inputMgr.enabled && localInput?.throwHeld && !localInput?.rollHeld && !(localFighter?.rolling));
         if (throwNow && !onlineMenuWasThrowHeld) {
           if (hoveredWord === 'HowToPlay') {
