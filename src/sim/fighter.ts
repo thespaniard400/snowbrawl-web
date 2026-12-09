@@ -517,10 +517,11 @@ export class FighterSim {
       this.stunLeft = Math.max(0, this.stunLeft - dt);
     }
 
-    // 1) Rolling start / release edges
+    // 1) Rolling start / release edges (preserve simultaneous throw+roll edge so LAUNCH fires instead of dropping)
+    const launchingNow = this.rolling && input.throwHeld && !this.prevThrowHeld;
     if (input.rollHeld && !this.prevRollHeld) {
       this.startRolling();
-    } else if (!input.rollHeld && this.prevRollHeld) {
+    } else if (!input.rollHeld && this.prevRollHeld && !launchingNow) {
       this.stopRolling(field, true);
     }
     this.prevRollHeld = input.rollHeld;

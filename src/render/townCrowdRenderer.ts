@@ -3,6 +3,7 @@ import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { TOWN } from '../sim/coords';
 import { TownCrowdSim } from '../sim/townCrowd';
 import { KidClipName, KidTemplate } from './kidRig';
+import { GraphicsQuality } from './timeOfDay';
 
 const COAT_PALETTE = [
   0x8c2417, // burgundy
@@ -69,6 +70,7 @@ const PED_CLIPS: readonly KidClipName[] = ['Idle', 'Walk', 'Run', 'Cheer', 'Flai
 export class TownCrowdRenderer {
   readonly group = new THREE.Group();
   private readonly visuals = new Map<number, PedVisual>();
+  private readonly shadowMeshes: THREE.Mesh[] = [];
 
   constructor(crowd: TownCrowdSim, template: KidTemplate) {
     this.group.name = 'TownCrowd';
@@ -86,6 +88,7 @@ export class TownCrowdRenderer {
           const m = obj as THREE.Mesh;
           m.castShadow = true;
           m.receiveShadow = true;
+          this.shadowMeshes.push(m);
           if (m.material instanceof THREE.MeshStandardMaterial) {
             m.material = makePedKidMaterial(m.material, coatCol);
           }
@@ -110,6 +113,13 @@ export class TownCrowdRenderer {
         actions,
         current: 'Idle',
       });
+    }
+  }
+
+  setQuality(q: GraphicsQuality): void {
+    const cast = q === 'high';
+    for (const m of this.shadowMeshes) {
+      m.castShadow = cast;
     }
   }
 

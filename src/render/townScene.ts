@@ -163,16 +163,16 @@ export async function buildTownScene(
   const loader = await getGltfLoader();
   const { material: townSnowMat, uniforms: townSnowUniforms } = createSnowFieldMaterial(dummyDecalTex, false);
 
-  // 1) Road Kit (5 world-placed GLBs)
-  onProgress?.('Loading Georgetown streets & snow piles…', 0.25);
-  const roadNames = ['ROAD_STRAIGHT', 'ROAD_INTERSECTION', 'PAVERS', 'CURB', 'SNOW'] as const;
+  // 1) Road Kit (4 world-placed GLBs — clean roads/sidewalks, no 226K-tri SNOW.glb)
+  onProgress?.('Loading Georgetown streets & sidewalks…', 0.25);
+  const roadNames = ['ROAD_STRAIGHT', 'ROAD_INTERSECTION', 'PAVERS', 'CURB'] as const;
   await Promise.all(
     roadNames.map(async (name) => {
       const gltf = await loader.loadAsync(`./assets/roads/${name}.glb`);
       const root = gltf.scene;
       root.name = `RoadKit_${name}`;
       root.position.set(0, TOWN.ROAD_TOP, 0);
-      const mat = name === 'SNOW' ? townSnowMat : bank.roadMaterials[name];
+      const mat = bank.roadMaterials[name];
       root.traverse((obj) => {
         if ((obj as THREE.Mesh).isMesh) {
           const mesh = obj as THREE.Mesh;
@@ -180,7 +180,7 @@ export async function buildTownScene(
             mesh.geometry.computeVertexNormals();
           }
           mesh.material = mat;
-          mesh.castShadow = name === 'CURB' || name === 'SNOW';
+          mesh.castShadow = false;
           mesh.receiveShadow = true;
         }
       });
@@ -190,15 +190,16 @@ export async function buildTownScene(
 
   // 2) Victorian Procedural Building Rows (NO hero buildings)
   onProgress?.('Loading Victorian storefronts…', 0.5);
-  const rowPlacements: Array<{ file: string; x: number; z: number; rotY: number; fp: [number, number, number, number] }> = [
-    { file: 'row_west_v.glb', x: -TOWN.FRONT, z: 0, rotY: -Math.PI * 0.5, fp: [-31.5, -TOWN.FRONT, -13.1, 13.9] },
-    { file: 'row_east_v.glb', x: TOWN.FRONT, z: 0, rotY: Math.PI * 0.5, fp: [TOWN.FRONT, 31.5, -13.1, 13.9] },
-    { file: 'row_north_v.glb', x: 0, z: TOWN.FRONT, rotY: 0, fp: [-13.1, 13.1, TOWN.FRONT, 31.0] },
+  const rowPlacements: Array<{ file: string; x: number; z: number; rotY: number; castShadow: boolean; fp: [number, number, number, number] }> = [
+    { file: 'row_west_v.glb', x: -TOWN.FRONT, z: 0, rotY: -Math.PI * 0.5, castShadow: true, fp: [-31.5, -TOWN.FRONT, -13.1, 13.9] },
+    { file: 'row_east_v.glb', x: TOWN.FRONT, z: 0, rotY: Math.PI * 0.5, castShadow: true, fp: [TOWN.FRONT, 31.5, -13.1, 13.9] },
+    { file: 'row_north_v.glb', x: 0, z: TOWN.FRONT, rotY: 0, castShadow: true, fp: [-13.1, 13.1, TOWN.FRONT, 31.0] },
     {
       file: 'row_ncorner_v.glb',
       x: TOWN.NORTH_CORNER_X,
       z: TOWN.FRONT,
       rotY: 0,
+      castShadow: false,
       fp: [TOWN.NORTH_CORNER_X - 19.7, TOWN.NORTH_CORNER_X + 20.5, TOWN.FRONT, 31.0],
     },
     {
@@ -206,6 +207,7 @@ export async function buildTownScene(
       x: -TOWN.NORTH_CORNER_X,
       z: TOWN.FRONT,
       rotY: 0,
+      castShadow: false,
       fp: [-TOWN.NORTH_CORNER_X - 20.5, -TOWN.NORTH_CORNER_X + 20.5, TOWN.FRONT, 31.0],
     },
   ];
@@ -221,7 +223,7 @@ export async function buildTownScene(
       root.traverse((obj) => {
         if ((obj as THREE.Mesh).isMesh) {
           const mesh = obj as THREE.Mesh;
-          mesh.castShadow = true;
+          mesh.castShadow = p.castShadow;
           mesh.receiveShadow = true;
           const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
           const mapped = mats.map((m) => resolveBuildingSlotMaterial(m.name, bank) ?? m);

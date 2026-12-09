@@ -842,6 +842,28 @@
       body.touch-active #menu-bar {
         bottom: 18px;
       }
+      #mobile-perf-badge {
+        display: none;
+        position: fixed;
+        top: max(10px, env(safe-area-inset-top));
+        left: max(10px, env(safe-area-inset-left));
+        z-index: 45;
+        pointer-events: none;
+        align-items: center;
+        padding: 4px 9px;
+        border-radius: 999px;
+        border: 1px solid rgba(148, 163, 184, 0.35);
+        background: rgba(13, 19, 32, 0.8);
+        color: #93c5fd;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 11px;
+        font-weight: 600;
+        white-space: nowrap;
+        backdrop-filter: blur(8px);
+      }
+      body.touch-active #mobile-perf-badge.visible {
+        display: inline-flex;
+      }
       .touch-top-actions {
         position: fixed;
         top: max(12px, env(safe-area-inset-top));
@@ -1070,12 +1092,20 @@
           gap: 8px;
         }
         body.touch-active #menu-bar {
-          left: max(12px, env(safe-area-inset-left));
-          top: max(8px, env(safe-area-inset-top));
+          left: 50%;
+          top: auto;
+          bottom: max(10px, env(safe-area-inset-bottom));
+          transform: translateX(-50%);
+          max-width: min(440px, calc(100% - 340px));
+          padding: 5px 10px;
+          text-align: center;
+        }
+        body.touch-active #mobile-perf-badge {
+          top: calc(max(12px, env(safe-area-inset-top)) + 36px);
+          right: max(12px, env(safe-area-inset-right));
+          left: auto;
           bottom: auto;
           transform: none;
-          max-width: calc(100% - 265px);
-          padding: 5px 10px;
         }
       }
       @media (max-height: 460px) {

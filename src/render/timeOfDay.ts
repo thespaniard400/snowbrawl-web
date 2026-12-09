@@ -237,8 +237,16 @@ export class TimeOfDayRig {
   setQuality(q: GraphicsQuality): void {
     this.quality = q;
     const targetDpr =
-      q === 'high' ? Math.min(window.devicePixelRatio, 2) : q === 'medium' ? Math.min(window.devicePixelRatio, 1.5) : 1;
+      q === 'high' ? Math.min(window.devicePixelRatio, 2) : q === 'medium' ? Math.min(window.devicePixelRatio, 1.75) : Math.min(window.devicePixelRatio, 1.35);
     this.renderer.setPixelRatio(targetDpr);
+
+    // Toggle light visibility ONLY on quality change (never per TOD frame) so shader lights drop from 20 to 4 on Medium
+    for (const l of this.cornerLamps) {
+      l.visible = q !== 'low';
+    }
+    for (const l of this.spillLamps) {
+      l.visible = q === 'high';
+    }
 
     const shadowSize = q === 'high' ? 2048 : q === 'medium' ? 1024 : 512;
     if (this.sun.shadow.mapSize.x !== shadowSize) {
@@ -417,14 +425,13 @@ export class TimeOfDayRig {
     }
     const lampI = THREE.MathUtils.lerp(a.lampIntensity, b.lampIntensity, uLamp);
     const spillI = THREE.MathUtils.lerp(a.spillIntensity, b.spillIntensity, uLamp);
-    // Keep all PointLights visible = true so Three.js never recompiles shaders on NUM_POINT_LIGHTS changes
+    // Light .visible is controlled only by setQuality() so Three.js never recompiles shaders on TOD changes
     for (const l of this.cornerLamps) {
-      l.intensity = lampI;
+      l.intensity = this.quality === 'medium' ? lampI * 1.15 : lampI;
     }
     for (let i = 0; i < this.spillLamps.length; i++) {
       const l = this.spillLamps[i];
-      const activeByQuality = this.quality === 'high' || (this.quality === 'medium' && i % 2 === 0);
-      l.intensity = activeByQuality ? spillI : 0;
+      l.intensity = this.quality === 'high' ? spillI : 0;
     }
 
     this.bank.windowGlowUniform.value = THREE.MathUtils.lerp(a.windowGlow, b.windowGlow, uLamp);

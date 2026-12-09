@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { SnowFieldSim } from '../sim/snowField';
 import { SnowMenuSim, SnowMenuWord, SnowMenuWordId } from '../sim/snowMenu';
-import { SnowShaderUniforms } from './snowFieldMesh';
+import { getSnowPillowTileTexture, SnowShaderUniforms } from './snowFieldMesh';
 
 interface WordUniforms {
   uTextMap: { value: THREE.Texture };
@@ -16,6 +16,7 @@ interface WordUniforms {
   uSmallDepth: { value: number };
   uSnowColor: { value: THREE.Color };
   uHollowTint: { value: THREE.Color };
+  uSnowTile: { value: THREE.Texture };
 }
 
 interface WordVisual {
@@ -61,6 +62,7 @@ function createCarvedTextMaterial(
     uSmallDepth: { value: 0.03 },
     uSnowColor: { value: new THREE.Color(0.9, 0.93, 0.98) },
     uHollowTint: { value: new THREE.Color(0.76, 0.84, 0.97) },
+    uSnowTile: { value: getSnowPillowTileTexture() },
   };
 
   const mat = new THREE.MeshStandardMaterial({
@@ -74,7 +76,7 @@ function createCarvedTextMaterial(
     polygonOffsetUnits: -2,
   });
 
-  mat.customProgramCacheKey = () => 'snow_carved_text_v8';
+  mat.customProgramCacheKey = () => 'snow_carved_text_v9';
 
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
@@ -120,34 +122,20 @@ uniform float uSmallSize;
 uniform float uSmallDepth;
 uniform vec3 uSnowColor;
 uniform vec3 uHollowTint;
+uniform sampler2D uSnowTile;
 varying vec2 vTextUv;
 varying vec3 vSurfWorldNormal;
 varying vec3 vSnowTextWorldPos;
 
-vec2 menuSnowHash2(vec2 p) {
-  vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
-  p3 += dot(p3, p3.yzx + 33.33);
-  return fract((p3.xx + p3.yz) * p3.zy);
-}
-
-float menuSnowPillows(vec2 p) {
-  vec2 i = floor(p);
-  vec2 f = fract(p);
-  float s = 0.0;
-  for (int y = -1; y <= 1; y++) {
-    for (int x = -1; x <= 1; x++) {
-      vec2 g = vec2(float(x), float(y));
-      vec2 o = 0.1 + 0.8 * menuSnowHash2(i + g);
-      vec2 r = g + o - f;
-      s += exp(-7.0 * length(r));
-    }
-  }
-  float d = -log(max(s, 1e-6)) / 7.0;
-  return 1.0 - 2.2 * d * d;
-}
-
-float menuSnowPillowHeight(vec2 wp) {
-  return uPillowDepth * menuSnowPillows(wp / uPillowSize) + uSmallDepth * menuSnowPillows(wp / uSmallSize + 31.7);
+void sampleMenuSnowPillow(vec2 wp, out float hOut, out vec2 gradOut) {
+  vec2 uv1 = wp / (max(uPillowSize, 0.05) * 6.0);
+  vec2 uv2 = wp / (max(uSmallSize, 0.05) * 6.0) + vec2(0.37, 0.71);
+  vec4 t1 = texture2D(uSnowTile, uv1);
+  vec4 t2 = texture2D(uSnowTile, uv2);
+  hOut = uPillowDepth * t1.b + uSmallDepth * t2.b;
+  vec2 g1 = (t1.rg * 2.0 - 1.0) * 4.0 * (uPillowDepth / max(uPillowSize, 0.05));
+  vec2 g2 = (t2.rg * 2.0 - 1.0) * 4.0 * (uSmallDepth / max(uSmallSize, 0.05));
+  gradOut = g1 + g2;
 }
 
 float snowGrainHash(vec2 p) {
@@ -245,7 +233,9 @@ float outerAlpha = texture2D(uTextMap, vTextUv).a;
 float castOcc = computeCarvedShadow(pomHitUv, pomHitDepth);
 
 // Match SnowFieldMesh Voronoi snow pillows + hollow tint seamlessly
-float snowH0 = menuSnowPillowHeight(vSnowTextWorldPos.xz);
+float snowH0;
+vec2 menuSnowGradXZ;
+sampleMenuSnowPillow(vSnowTextWorldPos.xz, snowH0, menuSnowGradXZ);
 float snowPeak = max(uPillowDepth + uSmallDepth, 0.001);
 float snowHol = clamp(0.35 + 0.65 * snowH0 / snowPeak, 0.0, 1.0);
 vec3 snowBase = mix(uHollowTint, uSnowColor, snowHol);
@@ -284,11 +274,7 @@ diffuseColor.a = outerAlpha;`
       .replace(
         '#include <normal_fragment_begin>',
         `#include <normal_fragment_begin>
-const float menuSnowEps = 0.03;
-float msh0 = menuSnowPillowHeight(vSnowTextWorldPos.xz);
-float mshx = menuSnowPillowHeight(vSnowTextWorldPos.xz + vec2(menuSnowEps, 0.0));
-float mshz = menuSnowPillowHeight(vSnowTextWorldPos.xz + vec2(0.0, menuSnowEps));
-vec3 menuSnowGrad = vec3((mshx - msh0) / menuSnowEps, 0.0, (mshz - msh0) / menuSnowEps) * mix(1.0, 0.40, pomHitDepth);
+vec3 menuSnowGrad = vec3(menuSnowGradXZ.x, 0.0, menuSnowGradXZ.y) * mix(1.0, 0.40, pomHitDepth);
 
 const float gEps = 0.018;
 float pg0 = snowPowderField(vSnowTextWorldPos.xz);

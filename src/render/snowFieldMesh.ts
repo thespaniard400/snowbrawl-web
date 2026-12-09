@@ -10,6 +10,97 @@ export interface SnowShaderUniforms {
   uHollowTint: { value: THREE.Color };
   uDecalMap: { value: THREE.Texture };
   uUseDecal: { value: number };
+  uSnowTile: { value: THREE.Texture };
+}
+
+export const SNOW_TILE_PERIOD = 6;
+let cachedSnowTileTex: THREE.DataTexture | null = null;
+
+function snowTileHash2(ix: number, iy: number): [number, number] {
+  let x = ix * 0.1031;
+  let y = iy * 0.103;
+  let z = ix * 0.0973;
+  x = x - Math.floor(x);
+  y = y - Math.floor(y);
+  z = z - Math.floor(z);
+  const d = x * (y + 33.33) + y * (z + 33.33) + z * (x + 33.33);
+  x += d;
+  y += d;
+  z += d;
+  const rx = (x + y) * z;
+  const ry = (y + z) * x;
+  return [rx - Math.floor(rx), ry - Math.floor(ry)];
+}
+
+/**
+ * Generates a 128x128 seamless toroidal Voronoi snow-pillow DataTexture once at startup:
+ *   R, G = cell-space dh/dx, dh/dz packed from [-4, +4] -> [0, 1]
+ *   B    = smooth pillow height in [0, 1]
+ * Replaces 72 per-pixel exp()/sqrt() Voronoi calls with 2 cheap texture lookups.
+ */
+export function getSnowPillowTileTexture(): THREE.DataTexture {
+  if (cachedSnowTileTex) return cachedSnowTileTex;
+
+  const res = 128;
+  const period = SNOW_TILE_PERIOD;
+  const hGrid = new Float32Array(res * res);
+
+  for (let py = 0; py < res; py++) {
+    const qy = ((py + 0.5) / res) * period;
+    const iy = Math.floor(qy);
+    const fy = qy - iy;
+    for (let px = 0; px < res; px++) {
+      const qx = ((px + 0.5) / res) * period;
+      const ix = Math.floor(qx);
+      const fx = qx - ix;
+      let s = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        const cy = (((iy + dy) % period) + period) % period;
+        for (let dx = -1; dx <= 1; dx++) {
+          const cx = (((ix + dx) % period) + period) % period;
+          const [hx, hy] = snowTileHash2(cx, cy);
+          const ox = 0.1 + 0.8 * hx;
+          const oy = 0.1 + 0.8 * hy;
+          const rx = dx + ox - fx;
+          const ry = dy + oy - fy;
+          s += Math.exp(-7.0 * Math.hypot(rx, ry));
+        }
+      }
+      const dist = -Math.log(Math.max(s, 1e-6)) / 7.0;
+      hGrid[py * res + px] = Math.max(0, Math.min(1, 1.0 - 2.2 * dist * dist));
+    }
+  }
+
+  const epsCell = period / res;
+  const data = new Uint8Array(res * res * 4);
+  for (let py = 0; py < res; py++) {
+    const ym = (py - 1 + res) % res;
+    const yp = (py + 1) % res;
+    for (let px = 0; px < res; px++) {
+      const xm = (px - 1 + res) % res;
+      const xp = (px + 1) % res;
+      const idx = py * res + px;
+      const gx = (hGrid[py * res + xp] - hGrid[py * res + xm]) / (2 * epsCell);
+      const gz = (hGrid[yp * res + px] - hGrid[ym * res + px]) / (2 * epsCell);
+      const h = hGrid[idx];
+      data[idx * 4] = Math.round(Math.max(0, Math.min(1, (gx / 4.0) * 0.5 + 0.5)) * 255);
+      data[idx * 4 + 1] = Math.round(Math.max(0, Math.min(1, (gz / 4.0) * 0.5 + 0.5)) * 255);
+      data[idx * 4 + 2] = Math.round(h * 255);
+      data[idx * 4 + 3] = 255;
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, res, res, THREE.RGBAFormat);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.flipY = false;
+  tex.needsUpdate = true;
+  cachedSnowTileTex = tex;
+  return tex;
 }
 
 /**
@@ -125,6 +216,7 @@ export function createSnowFieldMaterial(
     uHollowTint: { value: new THREE.Color(0.76, 0.84, 0.97) },
     uDecalMap: { value: decalTexture },
     uUseDecal: { value: useDecal ? 1.0 : 0.0 },
+    uSnowTile: { value: getSnowPillowTileTexture() },
   };
 
   const material = new THREE.MeshStandardMaterial({
@@ -134,7 +226,7 @@ export function createSnowFieldMaterial(
     side: THREE.FrontSide,
   });
 
-  material.customProgramCacheKey = () => (useDecal ? 'snow_pillow_decal_v1' : 'snow_pillow_plain_v1');
+  material.customProgramCacheKey = () => (useDecal ? 'snow_pillow_decal_v2' : 'snow_pillow_plain_v2');
 
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
@@ -176,40 +268,28 @@ uniform vec3 uSnowColor;
 uniform vec3 uHollowTint;
 uniform sampler2D uDecalMap;
 uniform float uUseDecal;
+uniform sampler2D uSnowTile;
 varying vec3 vSnowWorldPos;
 varying vec3 vSnowWorldNormal;
 varying vec2 vSnowFieldUv;
 
-vec2 snowHash2(vec2 p) {
-  vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
-  p3 += dot(p3, p3.yzx + 33.33);
-  return fract((p3.xx + p3.yz) * p3.zy);
-}
-
-float snowPillows(vec2 p) {
-  vec2 i = floor(p);
-  vec2 f = fract(p);
-  float s = 0.0;
-  for (int y = -1; y <= 1; y++) {
-    for (int x = -1; x <= 1; x++) {
-      vec2 g = vec2(float(x), float(y));
-      vec2 o = 0.1 + 0.8 * snowHash2(i + g);
-      vec2 r = g + o - f;
-      s += exp(-7.0 * length(r));
-    }
-  }
-  float d = -log(max(s, 1e-6)) / 7.0;
-  return 1.0 - 2.2 * d * d;
-}
-
-float snowPillowHeight(vec2 wp) {
-  return uPillowDepth * snowPillows(wp / uPillowSize) + uSmallDepth * snowPillows(wp / uSmallSize + 31.7);
+void sampleSnowPillow(vec2 wp, out float hOut, out vec2 gradOut) {
+  vec2 uv1 = wp / (max(uPillowSize, 0.05) * 6.0);
+  vec2 uv2 = wp / (max(uSmallSize, 0.05) * 6.0) + vec2(0.37, 0.71);
+  vec4 t1 = texture2D(uSnowTile, uv1);
+  vec4 t2 = texture2D(uSnowTile, uv2);
+  hOut = uPillowDepth * t1.b + uSmallDepth * t2.b;
+  vec2 g1 = (t1.rg * 2.0 - 1.0) * 4.0 * (uPillowDepth / max(uPillowSize, 0.05));
+  vec2 g2 = (t2.rg * 2.0 - 1.0) * 4.0 * (uSmallDepth / max(uSmallSize, 0.05));
+  gradOut = g1 + g2;
 }`
       )
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-float snowH0 = snowPillowHeight(vSnowWorldPos.xz);
+float snowH0;
+vec2 snowGradXZ;
+sampleSnowPillow(vSnowWorldPos.xz, snowH0, snowGradXZ);
 float snowPeak = max(uPillowDepth + uSmallDepth, 0.001);
 float snowHol = clamp(0.35 + 0.65 * snowH0 / snowPeak, 0.0, 1.0);
 vec3 snowBase = mix(uHollowTint, uSnowColor, snowHol);
@@ -222,11 +302,7 @@ diffuseColor.rgb *= snowBase;`
       .replace(
         '#include <normal_fragment_begin>',
         `#include <normal_fragment_begin>
-const float snowEps = 0.03;
-float sh0 = snowPillowHeight(vSnowWorldPos.xz);
-float shx = snowPillowHeight(vSnowWorldPos.xz + vec2(snowEps, 0.0));
-float shz = snowPillowHeight(vSnowWorldPos.xz + vec2(0.0, snowEps));
-vec3 snowGrad = vec3((shx - sh0) / snowEps, 0.0, (shz - sh0) / snowEps);
+vec3 snowGrad = vec3(snowGradXZ.x, 0.0, snowGradXZ.y);
 vec3 snowNn = length(vSnowWorldNormal) > 1e-4 ? normalize(vSnowWorldNormal) : vec3(0.0, 1.0, 0.0);
 vec3 snowNrmRaw = snowNn - (snowGrad - snowNn * dot(snowNn, snowGrad));
 float snowNrmLen = length(snowNrmRaw);

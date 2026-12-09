@@ -62,9 +62,13 @@ export class GameHud {
 
   private readonly p1Els: PlayerCardEls;
   private readonly p2Els: PlayerCardEls;
+  private readonly mobilePerfEl: HTMLElement;
   private readonly showDebugCards =
     Boolean((import.meta as ImportMeta & { env?: { DEV?: boolean } }).env?.DEV) ||
     (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('debug') === '1');
+  private readonly showPerfPill =
+    this.showDebugCards ||
+    (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('fps') === '1');
   private controlsHidden = false;
 
   constructor(hudRoot: HTMLElement, cb: GameHudCallbacks) {
@@ -161,6 +165,12 @@ export class GameHud {
     this.p1Els = createPlayerCard(this.cardsWrap, 'P1 · Red', 'red');
     this.p2Els = createPlayerCard(this.cardsWrap, 'Blue', 'blue');
 
+    this.mobilePerfEl = document.createElement('div');
+    this.mobilePerfEl.id = 'mobile-perf-badge';
+    this.mobilePerfEl.textContent = '-- fps';
+    this.mobilePerfEl.classList.toggle('visible', this.showPerfPill);
+    document.body.appendChild(this.mobilePerfEl);
+
     this.statsEl = this.topPanel.querySelector('#hud-stats')!;
     this.legendEl = this.topPanel.querySelector('#hud-legend')!;
     this.padBadgeEl = this.topPanel.querySelector('#hud-pad-badge')!;
@@ -236,8 +246,24 @@ export class GameHud {
     this.btnMute.classList.toggle('active', muted);
   }
 
-  updateStats(fps: number, drawCalls: number): void {
-    this.statsEl.textContent = `${fps} fps · ${drawCalls} draws`;
+  updateStats(
+    fps: number,
+    drawCalls: number,
+    triangles?: number,
+    avgMs?: number,
+    quality?: string,
+    dpr?: number
+  ): void {
+    this.statsEl.textContent =
+      triangles !== undefined
+        ? `${fps} fps · ${drawCalls} draws · ${Math.round(triangles / 1000)}k▲`
+        : `${fps} fps · ${drawCalls} draws`;
+
+    const msTxt = avgMs !== undefined ? `${avgMs.toFixed(0)}ms` : `${Math.round(1000 / Math.max(1, fps))}ms`;
+    const triTxt = triangles !== undefined ? ` · ${Math.round(triangles / 1000)}k▲` : '';
+    const qChar = quality ? quality[0].toUpperCase() : '';
+    const qTag = qChar && dpr !== undefined ? ` · ${qChar}@${dpr.toFixed(1)}x` : qChar ? ` · ${qChar}` : '';
+    this.mobilePerfEl.textContent = `${fps} fps · ${msTxt} · ${drawCalls}d${triTxt}${qTag}`;
   }
 
   updatePadBadge(padCount: number, inputMode: ActiveInputMode, coop: boolean): void {

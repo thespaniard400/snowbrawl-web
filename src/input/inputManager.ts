@@ -30,6 +30,10 @@ function isScrollableUiTarget(el: EventTarget | null): boolean {
   return Boolean(el.closest('.settings-card, .lp-panel, input, textarea, select'));
 }
 
+function isInTouchControlZone(clientX: number, clientY: number): boolean {
+  return clientY > window.innerHeight - 210 && (clientX < 180 || clientX > window.innerWidth - 240);
+}
+
 /**
  * Unifies Keyboard + Mouse, HTML5 Gamepad (twin-stick), and Multi-Touch virtual controls
  * for 1P and 2P Couch Co-op, plus macOS/iOS/iPadOS Safari gesture & zoom blocking.
@@ -173,11 +177,13 @@ export class InputManager {
         this.touchControls.activate();
         this.inputMode = 'touch';
         this.p1GamepadMode = false;
-        this.touchAimClientX = e.clientX;
-        this.touchAimClientY = e.clientY;
         const nowSec = performance.now() * 0.001;
-        this.lastCanvasTouchAimAt = nowSec;
         this.lastTouchEventAt = nowSec;
+        if (this.enabled && !isInTouchControlZone(e.clientX, e.clientY)) {
+          this.touchAimClientX = e.clientX;
+          this.touchAimClientY = e.clientY;
+          this.lastCanvasTouchAimAt = nowSec;
+        }
         return;
       }
 
@@ -202,7 +208,7 @@ export class InputManager {
         this.p1GamepadMode = false;
         const nowSec = performance.now() * 0.001;
         this.lastTouchEventAt = nowSec;
-        if (this.enabled && e.target === this.domElement) {
+        if (this.enabled && e.target === this.domElement && !isInTouchControlZone(e.clientX, e.clientY)) {
           this.touchAimClientX = e.clientX;
           this.touchAimClientY = e.clientY;
           this.lastCanvasTouchAimAt = nowSec;
@@ -387,15 +393,17 @@ export class InputManager {
         out.aimYaw = Math.atan2(ax, az);
         out.hasAim = true;
       }
-    } else if (nowSec - this.lastCanvasTouchAimAt < 0.8) {
+      this.lastCanvasTouchAimAt = -10;
+    } else if (Math.hypot(touch.forward, touch.right) > 0.2) {
+      out.aimYaw = Math.atan2(out.moveX, out.moveZ);
+      out.hasAim = true;
+      this.lastCanvasTouchAimAt = -10;
+    } else if (nowSec - this.lastCanvasTouchAimAt < 0.45) {
       const yaw = this.raycastClientToAimYaw(this.touchAimClientX, this.touchAimClientY, fighter);
       if (yaw !== null) {
         out.aimYaw = yaw;
         out.hasAim = true;
       }
-    } else if (Math.hypot(touch.forward, touch.right) > 0.25) {
-      out.aimYaw = Math.atan2(out.moveX, out.moveZ);
-      out.hasAim = true;
     }
 
     return out;

@@ -34,7 +34,7 @@ export interface TouchContext {
 }
 
 const DEADZONE = 0.12;
-const AIM_DRAG_THRESHOLD = 10;
+const AIM_DRAG_THRESHOLD = 18;
 
 export function supportsFullscreen(): boolean {
   const docEl = document.documentElement as HTMLElement & {
@@ -83,6 +83,7 @@ export class TouchControls {
   private throwHeld = false;
   private throwPulseQueued = false;
   private rollToggled = false;
+  private launchClearAfterFrames = 0;
   private prevCtxRolling = false;
   private jumpQueued = false;
   private jumpHeld = false;
@@ -165,6 +166,7 @@ export class TouchControls {
     this.resetStick();
     this.resetThrow();
     this.rollToggled = false;
+    this.launchClearAfterFrames = 0;
     this.rollBtn.classList.remove('active', 'pressed');
     this.jumpHeld = false;
     this.jumpQueued = false;
@@ -320,9 +322,14 @@ export class TouchControls {
         this.resetThrow();
       }
       this.throwPointerId = e.pointerId;
-      const rect = this.throwBtn.getBoundingClientRect();
-      this.throwCenterX = rect.left + rect.width * 0.5;
-      this.throwCenterY = rect.top + rect.height * 0.5;
+      // Anchor aim-drag at the touchdown point so off-center taps throw along current facing
+      this.throwCenterX = e.clientX;
+      this.throwCenterY = e.clientY;
+      this.hasAimDrag = false;
+      this.aimRight = 0;
+      this.aimForward = 0;
+      this.aimDotEl.style.opacity = '0';
+      this.aimDotEl.style.transform = 'translate(-50%, -50%)';
       if (this.throwBtn.setPointerCapture) {
         try {
           this.throwBtn.setPointerCapture(e.pointerId);
@@ -334,11 +341,9 @@ export class TouchControls {
       this.throwHeld = true;
       this.throwPulseQueued = true;
       this.activitySinceSample = true;
-      this.updateThrowFromPointer(e.clientX, e.clientY);
       if (this.rollToggled) {
-        // One-tap LAUNCH boulder on right thumb clears roll toggle
-        this.rollToggled = false;
-        this.rollBtn.classList.remove('active');
+        // Keep rollHeld=true for 3 samples so FighterSim sees throwHeld & rollHeld together to LAUNCH
+        this.launchClearAfterFrames = 3;
       }
     };
 
@@ -411,6 +416,7 @@ export class TouchControls {
       this.activate();
       this.cb.onFirstInteraction?.();
       this.rollToggled = !this.rollToggled;
+      this.launchClearAfterFrames = 0;
       this.rollBtn.classList.toggle('active', this.rollToggled);
       this.rollBtn.classList.add('pressed');
       this.activitySinceSample = true;
@@ -586,6 +592,13 @@ export class TouchControls {
     this.jumpQueued = false;
     this.throwPulseQueued = false;
     this.activitySinceSample = false;
+    if (this.launchClearAfterFrames > 0) {
+      this.launchClearAfterFrames--;
+      if (this.launchClearAfterFrames === 0) {
+        this.rollToggled = false;
+        this.rollBtn.classList.remove('active');
+      }
+    }
     return out;
   }
 
@@ -593,6 +606,8 @@ export class TouchControls {
     // Sync toggle off if rolling ended externally (e.g., boulder hit wall/car or stun)
     if (this.prevCtxRolling && !ctx.rolling && this.rollToggled) {
       this.rollToggled = false;
+      this.launchClearAfterFrames = 0;
+      this.rollBtn.classList.remove('active');
     }
     this.prevCtxRolling = ctx.rolling;
 

@@ -5,23 +5,35 @@ export interface ViewportLockOptions {
   camera: THREE.PerspectiveCamera;
   renderer: THREE.WebGLRenderer;
   targetAspect: number;
+  getAspectBounds?: (availW: number, availH: number) => { min: number; max: number };
   getMaxDpr: () => number;
-  computeFovDeg: (aspect: number) => number;
+  computeFovDeg: (aspect: number, availW: number, availH: number) => number;
   onResize?: (w: number, h: number) => void;
   onFullscreenChange?: () => void;
 }
 
 /**
- * Self-healing stage aspect-ratio lock (16:10 letterboxed/pillarboxed), DPR, and scroll lock
- * for desktop, macOS trackpad, iOS, and iPadOS Safari.
+ * Self-healing stage aspect-ratio lock (fixed 16:10 on desktop, fluid clamped range on touch),
+ * DPR, and scroll lock for desktop, macOS trackpad, iOS, and iPadOS Safari.
  */
 export function installViewportLock(opts: ViewportLockOptions): (force?: boolean) => void {
-  const { container, camera, renderer, targetAspect, getMaxDpr, computeFovDeg, onResize, onFullscreenChange } = opts;
+  const {
+    container,
+    camera,
+    renderer,
+    targetAspect,
+    getAspectBounds,
+    getMaxDpr,
+    computeFovDeg,
+    onResize,
+    onFullscreenChange,
+  } = opts;
   let lastAvailW = 0;
   let lastAvailH = 0;
   let lastStageW = 0;
   let lastStageH = 0;
   let lastDpr = 0;
+  let lastFov = 0;
   let lastUnzoomAt = 0;
   const viewportMetaEl = document.querySelector('meta[name="viewport"]');
   const BASE_VIEWPORT_CONTENT =
@@ -76,19 +88,24 @@ export function installViewportLock(opts: ViewportLockOptions): (force?: boolean
     const availW = Math.max(1, Math.round(vv?.width || window.innerWidth));
     const availH = Math.max(1, Math.round(vv?.height || window.innerHeight));
 
+    const bounds = getAspectBounds ? getAspectBounds(availW, availH) : { min: targetAspect, max: targetAspect };
+    const rawAspect = availW / availH;
+    const clampedAspect = Math.max(bounds.min, Math.min(bounds.max, rawAspect));
+
     let stageW: number;
     let stageH: number;
-    if (availW / availH > targetAspect) {
+    if (rawAspect > clampedAspect) {
       stageH = availH;
-      stageW = Math.max(1, Math.round(availH * targetAspect));
+      stageW = Math.max(1, Math.round(availH * clampedAspect));
     } else {
       stageW = availW;
-      stageH = Math.max(1, Math.round(availW / targetAspect));
+      stageH = Math.max(1, Math.round(availW / clampedAspect));
     }
 
     const offsetX = Math.round((availW - stageW) * 0.5);
     const offsetY = Math.round((availH - stageH) * 0.5);
     const dpr = Math.min(window.devicePixelRatio || 1, getMaxDpr());
+    const nextFov = computeFovDeg(stageW / stageH, availW, availH);
 
     if (
       force ||
@@ -96,13 +113,15 @@ export function installViewportLock(opts: ViewportLockOptions): (force?: boolean
       availH !== lastAvailH ||
       stageW !== lastStageW ||
       stageH !== lastStageH ||
-      dpr !== lastDpr
+      dpr !== lastDpr ||
+      Math.abs(nextFov - lastFov) > 0.01
     ) {
       lastAvailW = availW;
       lastAvailH = availH;
       lastStageW = stageW;
       lastStageH = stageH;
       lastDpr = dpr;
+      lastFov = nextFov;
 
       container.style.left = `${offsetX}px`;
       container.style.top = `${offsetY}px`;
@@ -111,7 +130,7 @@ export function installViewportLock(opts: ViewportLockOptions): (force?: boolean
 
       const aspect = stageW / stageH;
       camera.aspect = aspect;
-      camera.fov = computeFovDeg(aspect);
+      camera.fov = nextFov;
       camera.updateProjectionMatrix();
       renderer.setPixelRatio(dpr);
       renderer.setSize(stageW, stageH, false);

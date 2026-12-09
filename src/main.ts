@@ -30,9 +30,31 @@ import { loadSettings, saveSettings, SettingsModal } from './ui/settingsModal';
 import { HowToPlayModal } from './ui/howToPlayModal';
 import { installViewportLock } from './ui/viewportLock';
 
-function computeResponsiveVerticalFovDeg(aspect: number): number {
-  const halfH = Math.tan(THREE.MathUtils.degToRad(ARENA_CAM.hFovDeg * 0.5));
-  return THREE.MathUtils.radToDeg(2 * Math.atan(halfH / Math.max(aspect, 0.5)));
+function isTouchLayout(): boolean {
+  return (
+    document.body.classList.contains('touch-active') ||
+    (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches)
+  );
+}
+
+function computeResponsiveVerticalFovDeg(
+  aspect: number,
+  availW = window.innerWidth,
+  availH = window.innerHeight
+): number {
+  if (!isTouchLayout()) {
+    const halfH = Math.tan(THREE.MathUtils.degToRad(ARENA_CAM.hFovDeg * 0.5));
+    return THREE.MathUtils.radToDeg(2 * Math.atan(halfH / Math.max(aspect, 0.5)));
+  }
+  const minDim = Math.min(availW, availH);
+  const isPhone = minDim <= 520;
+  const isPortrait = availH > availW;
+  const minHFovDeg = isPortrait ? 48 : 52;
+  const vFovFromH = THREE.MathUtils.radToDeg(
+    2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(minHFovDeg * 0.5)) / Math.max(aspect, 0.5))
+  );
+  const targetVFovDeg = isPhone ? 35.5 : 37.5;
+  return Math.max(targetVFovDeg, vFovFromH);
 }
 
 function setLoading(pct: number, text: string): void {
@@ -90,12 +112,18 @@ async function main(): Promise<void> {
     bootGameMode = 'practice';
   }
 
+  const settings = loadSettings();
+  const isCompactTouch =
+    ((typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches) ||
+      navigator.maxTouchPoints > 0) &&
+    Math.min(window.innerWidth, window.innerHeight) <= 500;
+
   const app = document.getElementById('app')!;
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.type = isCompactTouch ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.0;
   app.appendChild(renderer.domElement);
@@ -148,7 +176,6 @@ async function main(): Promise<void> {
   const snowfall = new SnowfallParticles();
   scene.add(snowfall.points);
 
-  const settings = loadSettings();
   let contextLost = false;
   const contextLostEl = document.getElementById('context-lost-overlay');
   renderer.domElement.addEventListener('webglcontextlost', (e) => {
@@ -200,6 +227,13 @@ async function main(): Promise<void> {
 
   runDemoSetup(demoMode, sim, snowMesh);
 
+  // Apply quality/shadow/DPR/light tiers BEFORE shader warmup so mobile compiles 4-light shaders once
+  tod.setQuality(settings.quality);
+  crowdRenderer.setQuality(settings.quality);
+  trafficRenderer.setQuality(settings.quality);
+  snowfall.setQuality(settings.quality);
+  snowfall.setEnabled(settings.snowfall);
+
   // Silent GPU shader compile & texture warmup behind loading screen so TOD switches and Santa's sleigh never freeze
   setLoading(0.92, 'Warming up shaders…');
   const prevMenuVis = snowMenuRenderer.group.visible;
@@ -228,9 +262,6 @@ async function main(): Promise<void> {
   sfx.setMasterVolume(settings.masterVolume);
   sfx.setAmbientVolume(settings.ambientVolume);
   sfx.setMuted(settings.muted);
-  tod.setQuality(settings.quality);
-  snowfall.setQuality(settings.quality);
-  snowfall.setEnabled(settings.snowfall);
 
   const hudRoot = document.getElementById('hud')!;
   const isDocFullscreen = (): boolean => {
@@ -258,7 +289,9 @@ async function main(): Promise<void> {
     camera,
     renderer,
     targetAspect: ARENA_CAM.targetAspect,
-    getMaxDpr: () => (settings.quality === 'high' ? 2 : settings.quality === 'medium' ? 1.5 : 1),
+    getAspectBounds: () =>
+      isTouchLayout() ? { min: 1.1, max: 2.25 } : { min: ARENA_CAM.targetAspect, max: ARENA_CAM.targetAspect },
+    getMaxDpr: () => (settings.quality === 'high' ? 2 : settings.quality === 'medium' ? 1.75 : 1.35),
     computeFovDeg: computeResponsiveVerticalFovDeg,
     onResize: (w, h) => tod.resize(w, h),
   });
@@ -522,6 +555,8 @@ async function main(): Promise<void> {
     onQualityChange: (q: GraphicsQuality) => {
       settings.quality = q;
       tod.setQuality(q);
+      crowdRenderer.setQuality(q);
+      trafficRenderer.setQuality(q);
       snowfall.setQuality(q);
       syncViewportLock(true);
       saveSettings(settings);
@@ -648,7 +683,10 @@ async function main(): Promise<void> {
     setQuality: (q: GraphicsQuality) => {
       settings.quality = q;
       tod.setQuality(q);
+      crowdRenderer.setQuality(q);
+      trafficRenderer.setQuality(q);
       snowfall.setQuality(q);
+      syncViewportLock(true);
       saveSettings(settings);
       settingsModal.syncFromState(settings);
     },
@@ -761,7 +799,8 @@ async function main(): Promise<void> {
       lastTime = now;
       return;
     }
-    const dt = Math.min((now - lastTime) / 1000, 0.05);
+    const rawDt = Math.max(0, (now - lastTime) / 1000);
+    const dt = Math.min(rawDt, 0.05);
     lastTime = now;
 
     const isPausedOffline = settingsModal.isOpen() || howToPlayModal.isOpen() || onlineModal.isOpen();
@@ -940,10 +979,18 @@ async function main(): Promise<void> {
 
     tod.render();
 
-    fpsAccum += dt;
+    fpsAccum += rawDt;
     fpsFrames++;
     if (fpsAccum >= 0.5) {
-      gameHud.updateStats(Math.round(fpsFrames / fpsAccum), renderer.info.render.calls);
+      const avgMs = (fpsAccum / fpsFrames) * 1000;
+      gameHud.updateStats(
+        Math.round(fpsFrames / fpsAccum),
+        renderer.info.render.calls,
+        renderer.info.render.triangles,
+        avgMs,
+        tod.getQuality(),
+        renderer.getPixelRatio()
+      );
       fpsAccum = 0;
       fpsFrames = 0;
     }
