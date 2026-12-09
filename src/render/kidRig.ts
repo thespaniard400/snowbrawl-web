@@ -21,13 +21,14 @@ const TEAM_COLORS: Record<number, THREE.Color> = {
 };
 const WHITE = new THREE.Color(1, 1, 1);
 
-let cachedTemplatePromise: Promise<KidTemplate> | null = null;
+const cachedTemplatePromises = new Map<string, Promise<KidTemplate>>();
 
-export function loadKidTemplate(): Promise<KidTemplate> {
-  if (!cachedTemplatePromise) {
-    cachedTemplatePromise = (async () => {
+export function loadKidTemplate(url = './assets/characters/kid.glb'): Promise<KidTemplate> {
+  let promise = cachedTemplatePromises.get(url);
+  if (!promise) {
+    promise = (async () => {
       const loader = await getGltfLoader();
-      const gltf = await loader.loadAsync('./assets/characters/kid.glb');
+      const gltf = await loader.loadAsync(url);
       const clips = {} as Record<KidClipName, THREE.AnimationClip>;
       for (const name of CLIP_NAMES) {
         const clip = THREE.AnimationClip.findByName(gltf.animations, name) ?? gltf.animations[0];
@@ -35,8 +36,9 @@ export function loadKidTemplate(): Promise<KidTemplate> {
       }
       return { gltf, clips };
     })();
+    cachedTemplatePromises.set(url, promise);
   }
-  return cachedTemplatePromise;
+  return promise;
 }
 
 function createTeamKidMaterial(

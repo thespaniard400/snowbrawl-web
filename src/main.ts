@@ -151,19 +151,27 @@ async function main(): Promise<void> {
   const traffic = new TownTrafficSim(101);
   const crowd = new TownCrowdSim();
 
+  const useMobileLods = settings.quality !== 'high' || params.get('mobilelod') === '1';
+
   setLoading(0.18, 'Loading materials, town, vehicles & characters…');
   const bank = await loadTownMaterials();
-  const [town, kidTemplate, trafficRenderer, sleighFlyover] = await Promise.all([
-    buildTownScene(bank, snowMesh.decals.texture, (msg, frac) => setLoading(0.2 + frac * 0.65, msg)),
+  const [town, kidTemplate, crowdKidTemplate, trafficRenderer, sleighFlyover] = await Promise.all([
+    buildTownScene(
+      bank,
+      snowMesh.decals.texture,
+      (msg, frac) => setLoading(0.2 + frac * 0.65, msg),
+      useMobileLods
+    ),
     loadKidTemplate(),
-    TownTrafficRenderer.create(traffic),
+    useMobileLods ? loadKidTemplate('./assets/characters/kid_lod.glb') : loadKidTemplate(),
+    TownTrafficRenderer.create(traffic, useMobileLods),
     SleighFlyover.create(),
   ]);
   scene.add(town.group);
   scene.add(trafficRenderer.group);
   scene.add(sleighFlyover.group);
 
-  const crowdRenderer = new TownCrowdRenderer(crowd, kidTemplate);
+  const crowdRenderer = new TownCrowdRenderer(crowd, crowdKidTemplate);
   scene.add(crowdRenderer.group);
 
   const snowMenuRenderer = new SnowMenuRenderer(world.menu);
@@ -291,7 +299,7 @@ async function main(): Promise<void> {
     targetAspect: ARENA_CAM.targetAspect,
     getAspectBounds: () =>
       isTouchLayout() ? { min: 1.1, max: 2.25 } : { min: ARENA_CAM.targetAspect, max: ARENA_CAM.targetAspect },
-    getMaxDpr: () => (settings.quality === 'high' ? 2 : settings.quality === 'medium' ? 1.75 : 1.35),
+    getMaxDpr: () => (settings.quality === 'high' ? 2 : settings.quality === 'medium' ? 1.5 : 1.35),
     computeFovDeg: computeResponsiveVerticalFovDeg,
     onResize: (w, h) => tod.resize(w, h),
   });

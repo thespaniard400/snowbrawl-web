@@ -8,7 +8,8 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "assets:build": "node scripts/build_assets.mjs"
+    "assets:build": "node scripts/build_assets.mjs",
+    "assets:lods": "node scripts/build_mobile_lods.mjs"
   },
   "dependencies": {
     "three": "^0.174.0"

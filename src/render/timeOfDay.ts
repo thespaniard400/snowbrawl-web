@@ -237,7 +237,7 @@ export class TimeOfDayRig {
   setQuality(q: GraphicsQuality): void {
     this.quality = q;
     const targetDpr =
-      q === 'high' ? Math.min(window.devicePixelRatio, 2) : q === 'medium' ? Math.min(window.devicePixelRatio, 1.75) : Math.min(window.devicePixelRatio, 1.35);
+      q === 'high' ? Math.min(window.devicePixelRatio, 2) : q === 'medium' ? Math.min(window.devicePixelRatio, 1.5) : Math.min(window.devicePixelRatio, 1.35);
     this.renderer.setPixelRatio(targetDpr);
 
     // Toggle light visibility ONLY on quality change (never per TOD frame) so shader lights drop from 20 to 4 on Medium

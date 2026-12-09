@@ -59,18 +59,21 @@ interface PedVisual {
   mixer: THREE.AnimationMixer;
   actions: Record<KidClipName, THREE.AnimationAction>;
   current: KidClipName | null;
+  accumDt: number;
 }
 
 const PED_CLIPS: readonly KidClipName[] = ['Idle', 'Walk', 'Run', 'Cheer', 'Flail'];
 
 /**
- * Renders Georgetown townsfolk pedestrians reusing kid.glb with varied coat colors,
- * sizes, sidewalk strolls, watching/cheering, and hit topples.
+ * Renders Georgetown townsfolk pedestrians reusing kid.glb (or kid_lod.glb on mobile)
+ * with varied coat colors, sizes, sidewalk strolls, watching/cheering, and hit topples.
  */
 export class TownCrowdRenderer {
   readonly group = new THREE.Group();
   private readonly visuals = new Map<number, PedVisual>();
   private readonly shadowMeshes: THREE.Mesh[] = [];
+  private staggerAnim = false;
+  private animFrame = 0;
 
   constructor(crowd: TownCrowdSim, template: KidTemplate) {
     this.group.name = 'TownCrowd';
@@ -112,12 +115,14 @@ export class TownCrowdRenderer {
         mixer,
         actions,
         current: 'Idle',
+        accumDt: 0,
       });
     }
   }
 
   setQuality(q: GraphicsQuality): void {
     const cast = q === 'high';
+    this.staggerAnim = q !== 'high';
     for (const m of this.shadowMeshes) {
       m.castShadow = cast;
     }
@@ -142,6 +147,7 @@ export class TownCrowdRenderer {
   }
 
   sync(crowd: TownCrowdSim, dt: number): void {
+    this.animFrame++;
     for (const ped of crowd.people) {
       const v = this.visuals.get(ped.id);
       if (!v) continue;
@@ -169,7 +175,11 @@ export class TownCrowdRenderer {
         this.setClip(v, 'Idle', true, 1.0);
       }
 
-      v.mixer.update(dt);
+      v.accumDt += dt;
+      if (!this.staggerAnim || (v.pedId + this.animFrame) % 2 === 0) {
+        v.mixer.update(v.accumDt);
+        v.accumDt = 0;
+      }
     }
   }
 }

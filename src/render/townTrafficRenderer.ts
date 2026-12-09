@@ -15,11 +15,8 @@ interface VehicleSpec {
 interface CarVisual {
   carId: number;
   instMesh: THREE.InstancedMesh;
-  instIdx: number;
   meshMatrix: THREE.Matrix4;
   yOffset: number;
-  headBaseIdx: number;
-  tailBaseIdx: number;
 }
 
 interface VehicleTemplate {
@@ -52,22 +49,26 @@ export class TownTrafficRenderer {
   readonly group = new THREE.Group();
   private readonly carVisuals = new Map<number, CarVisual>();
   private readonly carInstMeshes: THREE.InstancedMesh[] = [];
+  private readonly modelCursors = new Map<THREE.InstancedMesh, number>();
+  private readonly cullOffscreen: boolean;
   private headInst: THREE.InstancedMesh | null = null;
   private tailInst: THREE.InstancedMesh | null = null;
+  private shadowProxyInst: THREE.InstancedMesh | null = null;
   private readonly signalPoles: SignalPoleVisual[] = [];
   private readonly scratchRoot = new THREE.Object3D();
   private readonly scratchBody = new THREE.Object3D();
   private readonly scratchLamp = new THREE.Object3D();
   private readonly scratchCarMatrix = new THREE.Matrix4();
 
-  private constructor() {
+  private constructor(cullOffscreen: boolean) {
     this.group.name = 'TownTraffic';
+    this.cullOffscreen = cullOffscreen;
     this.scratchRoot.add(this.scratchBody);
     this.scratchBody.add(this.scratchLamp);
   }
 
-  static async create(traffic: TownTrafficSim): Promise<TownTrafficRenderer> {
-    const inst = new TownTrafficRenderer();
+  static async create(traffic: TownTrafficSim, useMobileLods = false): Promise<TownTrafficRenderer> {
+    const inst = new TownTrafficRenderer(useMobileLods);
     const loader = await getGltfLoader();
 
     const specRes = await fetch('./assets/vehicles/specs.json');
@@ -81,7 +82,8 @@ export class TownTrafficRenderer {
 
     await Promise.all(
       uniqueNames.map(async (name) => {
-        const gltf = await loader.loadAsync(`./assets/vehicles/${name}.glb`);
+        const suffix = useMobileLods ? '_lod' : '';
+        const gltf = await loader.loadAsync(`./assets/vehicles/${name}${suffix}.glb`);
         const model = gltf.scene;
         const spec = specMap.get(name);
         const scale = spec?.m_per_glb_unit ?? 4.0;
@@ -151,32 +153,36 @@ export class TownTrafficRenderer {
     inst.tailInst = tailInst;
     inst.group.add(headInst, tailInst);
 
-    let lampCursor = 0;
+    const shadowProxyGeom = new THREE.BoxGeometry(1.75, 1.35, 3.65);
+    const shadowProxyMat = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
+    const shadowProxyInst = new THREE.InstancedMesh(
+      shadowProxyGeom,
+      shadowProxyMat,
+      Math.max(1, totalRenderCars)
+    );
+    shadowProxyInst.castShadow = true;
+    shadowProxyInst.receiveShadow = false;
+    shadowProxyInst.frustumCulled = false;
+    inst.shadowProxyInst = shadowProxyInst;
+    inst.group.add(shadowProxyInst);
+
     for (const [modelName, modelCars] of carsByModel) {
       const tpl = templates.get(modelName);
       if (!tpl) continue;
 
       const carInst = new THREE.InstancedMesh(tpl.geometry, tpl.material, modelCars.length);
-      carInst.castShadow = true;
+      carInst.castShadow = false;
       carInst.receiveShadow = true;
       carInst.frustumCulled = false;
       inst.carInstMeshes.push(carInst);
       inst.group.add(carInst);
 
-      for (let i = 0; i < modelCars.length; i++) {
-        const car = modelCars[i];
-        const headBaseIdx = lampCursor;
-        const tailBaseIdx = lampCursor;
-        lampCursor += 2;
-
+      for (const car of modelCars) {
         inst.carVisuals.set(car.id, {
           carId: car.id,
           instMesh: carInst,
-          instIdx: i,
           meshMatrix: tpl.meshMatrix,
           yOffset: tpl.yBaseOffset,
-          headBaseIdx,
-          tailBaseIdx,
         });
       }
     }
@@ -189,8 +195,9 @@ export class TownTrafficRenderer {
 
   setQuality(q: GraphicsQuality): void {
     const cast = q !== 'low';
-    for (const instMesh of this.carInstMeshes) {
-      instMesh.castShadow = cast;
+    if (this.shadowProxyInst) {
+      this.shadowProxyInst.castShadow = cast;
+      this.shadowProxyInst.visible = cast;
     }
   }
 
@@ -241,17 +248,30 @@ export class TownTrafficRenderer {
       sp.nsLampMat.color.setHex(nsCol);
     }
 
+    for (const instMesh of this.carInstMeshes) {
+      this.modelCursors.set(instMesh, 0);
+    }
+    let lampCursor = 0;
+    let shadowCursor = 0;
+
     for (const car of traffic.cars) {
       const vis = this.carVisuals.get(car.id);
       if (!vis) continue;
       const pos = traffic.getCarWorldPos(car);
+      if (this.cullOffscreen && (Math.abs(pos.x) > 36 || pos.z < -25 || pos.z > 33)) {
+        continue;
+      }
+
+      const instIdx = this.modelCursors.get(vis.instMesh) ?? 0;
+      this.modelCursors.set(vis.instMesh, instIdx + 1);
+
       this.scratchRoot.position.set(pos.x, pos.y + vis.yOffset + car.jolt * 0.45, pos.z);
       this.scratchRoot.rotation.set(0, pos.yaw, 0);
       this.scratchBody.rotation.set(-car.jolt * 0.22, 0, car.wobble * 1.4);
       this.scratchRoot.updateMatrixWorld(true);
 
       this.scratchCarMatrix.multiplyMatrices(this.scratchBody.matrixWorld, vis.meshMatrix);
-      vis.instMesh.setMatrixAt(vis.instIdx, this.scratchCarMatrix);
+      vis.instMesh.setMatrixAt(instIdx, this.scratchCarMatrix);
 
       if (this.headInst && this.tailInst) {
         const sxOffsets = [-0.68, 0.68];
@@ -259,30 +279,45 @@ export class TownTrafficRenderer {
           const sx = sxOffsets[i];
           this.scratchLamp.position.set(sx, 0.62 - vis.yOffset, 1.88);
           this.scratchLamp.updateMatrixWorld();
-          this.headInst.setMatrixAt(vis.headBaseIdx + i, this.scratchLamp.matrixWorld);
+          this.headInst.setMatrixAt(lampCursor + i, this.scratchLamp.matrixWorld);
 
           this.scratchLamp.position.set(sx, 0.68 - vis.yOffset, -1.88);
           this.scratchLamp.updateMatrixWorld();
-          this.tailInst.setMatrixAt(vis.tailBaseIdx + i, this.scratchLamp.matrixWorld);
+          this.tailInst.setMatrixAt(lampCursor + i, this.scratchLamp.matrixWorld);
           this.tailInst.setColorAt(
-            vis.tailBaseIdx + i,
+            lampCursor + i,
             car.braking ? TAIL_BRIGHT : TAIL_DIM
           );
         }
+        lampCursor += 2;
+      }
+
+      if (this.shadowProxyInst) {
+        this.scratchLamp.position.set(0, 0.68 - vis.yOffset, 0);
+        this.scratchLamp.updateMatrixWorld();
+        this.shadowProxyInst.setMatrixAt(shadowCursor, this.scratchLamp.matrixWorld);
+        shadowCursor++;
       }
     }
 
     for (const instMesh of this.carInstMeshes) {
+      instMesh.count = this.modelCursors.get(instMesh) ?? 0;
       instMesh.instanceMatrix.needsUpdate = true;
     }
     if (this.headInst) {
+      this.headInst.count = lampCursor;
       this.headInst.instanceMatrix.needsUpdate = true;
     }
     if (this.tailInst) {
+      this.tailInst.count = lampCursor;
       this.tailInst.instanceMatrix.needsUpdate = true;
       if (this.tailInst.instanceColor) {
         this.tailInst.instanceColor.needsUpdate = true;
       }
+    }
+    if (this.shadowProxyInst) {
+      this.shadowProxyInst.count = shadowCursor;
+      this.shadowProxyInst.instanceMatrix.needsUpdate = true;
     }
   }
 }

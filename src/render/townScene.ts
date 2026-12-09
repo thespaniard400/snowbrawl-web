@@ -155,7 +155,8 @@ export interface TownBuildResult {
 export async function buildTownScene(
   bank: TownMaterialBank,
   dummyDecalTex: THREE.Texture,
-  onProgress?: (label: string, fraction: number) => void
+  onProgress?: (label: string, fraction: number) => void,
+  useMobileLods = false
 ): Promise<TownBuildResult> {
   const group = new THREE.Group();
   group.name = 'Town';
@@ -215,7 +216,8 @@ export async function buildTownScene(
   const footprints: Array<[number, number, number, number]> = [];
   await Promise.all(
     rowPlacements.map(async (p) => {
-      const gltf = await loader.loadAsync(`./assets/buildings/${p.file}`);
+      const bldFile = useMobileLods ? p.file.replace('.glb', '_lod.glb') : p.file;
+      const gltf = await loader.loadAsync(`./assets/buildings/${bldFile}`);
       const root = gltf.scene;
       root.name = `Proc_${p.file}`;
       root.position.set(p.x, 0, p.z);
