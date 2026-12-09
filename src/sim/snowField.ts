@@ -63,6 +63,7 @@ export class SnowFieldSim {
 
   readonly side = this.gridN + 1; // 129
   readonly heights = new Float32Array(this.side * this.side);
+  private readonly smoothScratch = new Float32Array(this.side * this.side);
 
   private dirty: DirtyRect | null = null;
   editSeq = 0;
@@ -169,10 +170,10 @@ export class SnowFieldSim {
     }
 
     const pad = this.smoothPad;
-    const lx0 = Math.max(cx - rCells - pad, 1);
-    const lx1 = Math.min(cx + rCells + pad, this.gridN - 1);
-    const lz0 = Math.max(cz - rCells - pad, 1);
-    const lz1 = Math.min(cz + rCells + pad, this.gridN - 1);
+    const lx0 = Math.max(cx - rCells - pad, 0);
+    const lx1 = Math.min(cx + rCells + pad, this.gridN);
+    const lz0 = Math.max(cz - rCells - pad, 0);
+    const lz1 = Math.min(cz + rCells + pad, this.gridN);
     this.smoothCells(lx0, lx1, lz0, lz1, 2);
 
     this.editSeq++;
@@ -199,11 +200,11 @@ export class SnowFieldSim {
     az: number,
     bx: number,
     bz: number,
-    halfThickness = 0.2,
-    edge = 0.26,
+    halfThickness = 0.26,
+    edge = 0.42,
     height = 2.4,
-    step = 0.42,
-    smoothPasses = 1
+    step = 0.45,
+    smoothPasses = 2
   ): void {
     const reach = halfThickness + edge;
     const x0 = Math.max(Math.floor((Math.min(ax, bx) - reach + this.halfExtent) / this.cellSize), 0);
@@ -298,23 +299,27 @@ export class SnowFieldSim {
     return count * this.cellSize * this.cellSize;
   }
 
+  /** Isotropic Jacobi 3x3 Gaussian smoothing (covers boundary cells too, zero directional bias). */
   private smoothCells(x0: number, x1: number, z0: number, z1: number, passes: number): void {
-    const sx0 = Math.max(x0, 1);
-    const sx1 = Math.min(x1, this.gridN - 1);
-    const sz0 = Math.max(z0, 1);
-    const sz1 = Math.min(z1, this.gridN - 1);
+    const sx0 = clamp(x0, 0, this.gridN) | 0;
+    const sx1 = clamp(x1, 0, this.gridN) | 0;
+    const sz0 = clamp(z0, 0, this.gridN) | 0;
+    const sz1 = clamp(z1, 0, this.gridN) | 0;
 
     for (let pass = 0; pass < passes; pass++) {
       for (let z = sz0; z <= sz1; z++) {
         for (let x = sx0; x <= sx1; x++) {
-          const i = z * this.side + x;
           const sum =
-            4 * this.heights[i] +
-            this.heights[i - 1] +
-            this.heights[i + 1] +
-            this.heights[i - this.side] +
-            this.heights[i + this.side];
-          this.heights[i] = sum / 8;
+            4 * this.h(x, z) +
+            2 * (this.h(x - 1, z) + this.h(x + 1, z) + this.h(x, z - 1) + this.h(x, z + 1)) +
+            (this.h(x - 1, z - 1) + this.h(x + 1, z - 1) + this.h(x - 1, z + 1) + this.h(x + 1, z + 1));
+          this.smoothScratch[z * this.side + x] = sum / 16;
+        }
+      }
+      for (let z = sz0; z <= sz1; z++) {
+        const rowOff = z * this.side;
+        for (let x = sx0; x <= sx1; x++) {
+          this.heights[rowOff + x] = this.smoothScratch[rowOff + x];
         }
       }
     }

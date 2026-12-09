@@ -213,7 +213,7 @@ float snowH0 = snowPillowHeight(vSnowWorldPos.xz);
 float snowPeak = max(uPillowDepth + uSmallDepth, 0.001);
 float snowHol = clamp(0.35 + 0.65 * snowH0 / snowPeak, 0.0, 1.0);
 vec3 snowBase = mix(uHollowTint, uSnowColor, snowHol);
-if (uUseDecal > 0.5) {
+if (uUseDecal > 0.5 && vSnowFieldUv.x >= 0.0 && vSnowFieldUv.x <= 1.0 && vSnowFieldUv.y >= 0.0 && vSnowFieldUv.y <= 1.0) {
   vec4 decal = texture2D(uDecalMap, vSnowFieldUv);
   snowBase = mix(snowBase, decal.rgb, decal.a);
 }
@@ -240,6 +240,8 @@ normal = normalize((viewMatrix * vec4(snowBentWs, 0.0)).xyz);`
 
 /**
  * Dynamic 128x128 deformable snow BufferGeometry synced to SnowFieldSim.
+ * Includes contour-aligned quad diagonals and a 4-sided perimeter skirt (-2.6 m)
+ * so raising snow near the field edge never exposes the arena underside.
  */
 export class SnowFieldMesh {
   readonly sim: SnowFieldSim;
@@ -250,16 +252,22 @@ export class SnowFieldMesh {
 
   private readonly positions: Float32Array;
   private readonly normals: Float32Array;
+  private readonly indices: Uint16Array;
+  private readonly skirtVertStart: number;
 
   constructor(sim: SnowFieldSim) {
     this.sim = sim;
     this.decals = new SnowDecalOverlay(sim.halfExtent);
 
     const side = sim.side;
-    const vertCount = side * side;
-    this.positions = new Float32Array(vertCount * 3);
-    this.normals = new Float32Array(vertCount * 3);
-    const uvs = new Float32Array(vertCount * 2);
+    const gridVertCount = side * side;
+    this.skirtVertStart = gridVertCount;
+    const skirtVertCount = 4 * side * 2;
+    const totalVerts = gridVertCount + skirtVertCount;
+
+    this.positions = new Float32Array(totalVerts * 3);
+    this.normals = new Float32Array(totalVerts * 3);
+    const uvs = new Float32Array(totalVerts * 2);
 
     for (let z = 0; z < side; z++) {
       const wz = z * sim.cellSize - sim.halfExtent;
@@ -279,8 +287,40 @@ export class SnowFieldMesh {
       }
     }
 
-    const triCount = sim.gridN * sim.gridN * 2;
-    const indices = new Uint16Array(triCount * 3);
+    const skirtBottomY = -2.6;
+    const edgeNormals: Array<[number, number, number]> = [
+      [0, 0, -1], // 0: South (z = 0)
+      [0, 0, 1], // 1: North (z = gridN)
+      [-1, 0, 0], // 2: West (x = 0)
+      [1, 0, 0], // 3: East (x = gridN)
+    ];
+
+    for (let edge = 0; edge < 4; edge++) {
+      const [nx, ny, nz] = edgeNormals[edge];
+      const base = this.skirtVertStart + edge * side * 2;
+      for (let i = 0; i < side; i++) {
+        const coord = i * sim.cellSize - sim.halfExtent;
+        const wx = edge === 0 || edge === 1 ? coord : edge === 2 ? -sim.halfExtent : sim.halfExtent;
+        const wz = edge === 2 || edge === 3 ? coord : edge === 0 ? -sim.halfExtent : sim.halfExtent;
+
+        for (let k = 0; k < 2; k++) {
+          const vIdx = base + i * 2 + k;
+          this.positions[vIdx * 3] = wx;
+          this.positions[vIdx * 3 + 1] = k === 0 ? 0 : skirtBottomY;
+          this.positions[vIdx * 3 + 2] = wz;
+          this.normals[vIdx * 3] = nx;
+          this.normals[vIdx * 3 + 1] = ny;
+          this.normals[vIdx * 3 + 2] = nz;
+          // Negative UVs disable decal sampling on the vertical skirt
+          uvs[vIdx * 2] = -1;
+          uvs[vIdx * 2 + 1] = -1;
+        }
+      }
+    }
+
+    const gridTris = sim.gridN * sim.gridN * 2;
+    const skirtTris = 4 * sim.gridN * 2;
+    this.indices = new Uint16Array((gridTris + skirtTris) * 3);
     let ptr = 0;
     for (let z = 0; z < sim.gridN; z++) {
       for (let x = 0; x < sim.gridN; x++) {
@@ -289,12 +329,39 @@ export class SnowFieldMesh {
         const c = (z + 1) * side + x;
         const d = c + 1;
         // CCW seen from +Y so front faces point up (+Y)
-        indices[ptr++] = a;
-        indices[ptr++] = c;
-        indices[ptr++] = d;
-        indices[ptr++] = a;
-        indices[ptr++] = d;
-        indices[ptr++] = b;
+        this.indices[ptr++] = a;
+        this.indices[ptr++] = c;
+        this.indices[ptr++] = d;
+        this.indices[ptr++] = a;
+        this.indices[ptr++] = d;
+        this.indices[ptr++] = b;
+      }
+    }
+
+    // Skirt triangles wound outward from the arena
+    for (let edge = 0; edge < 4; edge++) {
+      const base = this.skirtVertStart + edge * side * 2;
+      const flip = edge === 1 || edge === 2;
+      for (let i = 0; i < sim.gridN; i++) {
+        const t0 = base + i * 2;
+        const b0 = t0 + 1;
+        const t1 = base + (i + 1) * 2;
+        const b1 = t1 + 1;
+        if (!flip) {
+          this.indices[ptr++] = t0;
+          this.indices[ptr++] = t1;
+          this.indices[ptr++] = b1;
+          this.indices[ptr++] = t0;
+          this.indices[ptr++] = b1;
+          this.indices[ptr++] = b0;
+        } else {
+          this.indices[ptr++] = t0;
+          this.indices[ptr++] = b1;
+          this.indices[ptr++] = t1;
+          this.indices[ptr++] = t0;
+          this.indices[ptr++] = b0;
+          this.indices[ptr++] = b1;
+        }
       }
     }
 
@@ -302,7 +369,7 @@ export class SnowFieldMesh {
     this.geometry.setAttribute('position', new THREE.BufferAttribute(this.positions, 3));
     this.geometry.setAttribute('normal', new THREE.BufferAttribute(this.normals, 3));
     this.geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-    this.geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+    this.geometry.setIndex(new THREE.BufferAttribute(this.indices, 1));
     this.geometry.computeBoundingSphere();
 
     const { material } = createSnowFieldMaterial(this.decals.texture, true);
@@ -347,15 +414,91 @@ export class SnowFieldMesh {
       }
     }
 
+    // Contour-aligned quad diagonals prevent sawtooth spikes on diagonal ridges
+    const qx0 = Math.max(0, x0 - 1);
+    const qx1 = Math.min(this.sim.gridN - 1, x1);
+    const qz0 = Math.max(0, z0 - 1);
+    const qz1 = Math.min(this.sim.gridN - 1, z1);
+    for (let z = qz0; z <= qz1; z++) {
+      for (let x = qx0; x <= qx1; x++) {
+        const a = z * side + x;
+        const b = a + 1;
+        const c = (z + 1) * side + x;
+        const d = c + 1;
+        const ptr = (z * this.sim.gridN + x) * 6;
+        if (Math.abs(h[a] - h[d]) <= Math.abs(h[b] - h[c])) {
+          this.indices[ptr] = a;
+          this.indices[ptr + 1] = c;
+          this.indices[ptr + 2] = d;
+          this.indices[ptr + 3] = a;
+          this.indices[ptr + 4] = d;
+          this.indices[ptr + 5] = b;
+        } else {
+          this.indices[ptr] = a;
+          this.indices[ptr + 1] = c;
+          this.indices[ptr + 2] = b;
+          this.indices[ptr + 3] = b;
+          this.indices[ptr + 4] = c;
+          this.indices[ptr + 5] = d;
+        }
+      }
+    }
+
+    let touchedEdge = false;
+    if (z0 === 0) {
+      touchedEdge = true;
+      const base = this.skirtVertStart;
+      for (let x = x0; x <= x1; x++) {
+        this.positions[(base + x * 2) * 3 + 1] = h[x];
+      }
+    }
+    if (z1 === this.sim.gridN) {
+      touchedEdge = true;
+      const base = this.skirtVertStart + side * 2;
+      const rowOff = this.sim.gridN * side;
+      for (let x = x0; x <= x1; x++) {
+        this.positions[(base + x * 2) * 3 + 1] = h[rowOff + x];
+      }
+    }
+    if (x0 === 0) {
+      touchedEdge = true;
+      const base = this.skirtVertStart + 2 * side * 2;
+      for (let z = z0; z <= z1; z++) {
+        this.positions[(base + z * 2) * 3 + 1] = h[z * side];
+      }
+    }
+    if (x1 === this.sim.gridN) {
+      touchedEdge = true;
+      const base = this.skirtVertStart + 3 * side * 2;
+      for (let z = z0; z <= z1; z++) {
+        this.positions[(base + z * 2) * 3 + 1] = h[z * side + this.sim.gridN];
+      }
+    }
+
     const posAttr = this.geometry.getAttribute('position') as THREE.BufferAttribute;
     const nrmAttr = this.geometry.getAttribute('normal') as THREE.BufferAttribute;
-    const startOffset = z0 * side * 3;
-    const endCount = ((z1 + 1) * side - z0 * side) * 3;
+    const idxAttr = this.geometry.getIndex()!;
+
     posAttr.clearUpdateRanges();
-    posAttr.addUpdateRange(startOffset, endCount);
+    if (touchedEdge) {
+      posAttr.addUpdateRange(0, this.positions.length);
+    } else {
+      const startOffset = z0 * side * 3;
+      const endCount = ((z1 + 1) * side - z0 * side) * 3;
+      posAttr.addUpdateRange(startOffset, endCount);
+    }
     posAttr.needsUpdate = true;
+
+    const nrmStart = z0 * side * 3;
+    const nrmCount = ((z1 + 1) * side - z0 * side) * 3;
     nrmAttr.clearUpdateRanges();
-    nrmAttr.addUpdateRange(startOffset, endCount);
+    nrmAttr.addUpdateRange(nrmStart, nrmCount);
     nrmAttr.needsUpdate = true;
+
+    const idxStart = qz0 * this.sim.gridN * 6;
+    const idxCount = ((qz1 + 1) * this.sim.gridN - qz0 * this.sim.gridN) * 6;
+    idxAttr.clearUpdateRanges();
+    idxAttr.addUpdateRange(idxStart, idxCount);
+    idxAttr.needsUpdate = true;
   }
 }

@@ -50,6 +50,14 @@ function runDemoSetup(demo: string | null, sim: SnowFieldSim, snowMesh: SnowFiel
     for (let k = 0; k < 6; k++) {
       sim.carveSafe(-1.5 + k * 0.4, 0, 0.8, -0.22, 0.28);
     }
+  } else if (demo === 'edge') {
+    // Stress-test perimeter skirt (south & west edges) + 45-deg diagonal ridge
+    for (let s = 0; s < 7; s++) {
+      sim.raiseWall(-5.0, -TOWN.F + 0.2, 5.0, -TOWN.F + 0.2, 0.28, 0.45, 2.4, 0.45, 2);
+      sim.raiseWall(-TOWN.F + 0.2, -5.0, -TOWN.F + 0.2, 5.0, 0.28, 0.45, 2.4, 0.45, 2);
+      sim.raiseWall(-4.5, -4.5, 4.5, 4.5, 0.26, 0.42, 2.4, 0.45, 2);
+      sim.raiseWall(-4.5, 4.5, 4.5, -4.5, 0.26, 0.42, 2.4, 0.45, 2);
+    }
   }
   snowMesh.sync();
 }
@@ -119,16 +127,17 @@ async function main(): Promise<void> {
   let lastStepPos: THREE.Vector3 | null = null;
   let stepLeft = true;
 
+  const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  const planeHit = new THREE.Vector3();
+
   const hitSnow = (ev: PointerEvent): THREE.Vector3 | null => {
     const rect = renderer.domElement.getBoundingClientRect();
     pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
     pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
     raycaster.setFromCamera(pointer, camera);
-    const hits = raycaster.intersectObject(snowMesh.mesh, false);
-    if (hits.length === 0) return null;
-    const p = hits[0].point;
-    if (Math.abs(p.x) > TOWN.F || Math.abs(p.z) > TOWN.F) return null;
-    return p;
+    if (!raycaster.ray.intersectPlane(groundPlane, planeHit)) return null;
+    if (Math.abs(planeHit.x) > TOWN.F || Math.abs(planeHit.z) > TOWN.F) return null;
+    return planeHit.clone();
   };
 
   renderer.domElement.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -145,7 +154,7 @@ async function main(): Promise<void> {
     } else if (ev.button === 0) {
       dragMode = 'wall';
       lastWallPos = p.clone();
-      sim.raiseWall(p.x - 0.35, p.z, p.x + 0.35, p.z, 0.2, 0.26, 2.4, 0.45, 1);
+      sim.raiseWall(p.x - 0.25, p.z, p.x + 0.25, p.z, 0.26, 0.42, 2.4, 0.45, 2);
     }
     lastStepPos = p.clone();
   });
@@ -157,7 +166,7 @@ async function main(): Promise<void> {
 
     if (dragMode === 'wall' && lastWallPos) {
       if (p.distanceTo(lastWallPos) > 0.08) {
-        sim.raiseWall(lastWallPos.x, lastWallPos.z, p.x, p.z, 0.24, 0.3, 2.4, 0.6, 2);
+        sim.raiseWall(lastWallPos.x, lastWallPos.z, p.x, p.z, 0.26, 0.42, 2.4, 0.45, 2);
         lastWallPos.copy(p);
       }
     } else if (dragMode === 'dig') {
@@ -166,7 +175,7 @@ async function main(): Promise<void> {
       sim.applyBrush(p.x, p.z, 1.0, 0.12);
     }
 
-    if (lastStepPos && p.distanceTo(lastStepPos) > 0.55) {
+    if (dragMode !== 'wall' && lastStepPos && p.distanceTo(lastStepPos) > 0.55) {
       const yaw = Math.atan2(p.z - lastStepPos.z, p.x - lastStepPos.x);
       snowMesh.decals.stampBootPrint(p.x, p.z, yaw, stepLeft);
       stepLeft = !stepLeft;
