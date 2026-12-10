@@ -130,6 +130,54 @@ ${isLit ? 'uniform float uEmissiveGlow;' : ''}`
   return mat;
 }
 
+function applyPaintedRoadOverlay(
+  mat: THREE.MeshStandardMaterial,
+  paintedTex: THREE.Texture,
+  snowFloor: number
+): void {
+  mat.customProgramCacheKey = () => 'road_painted_snow_v1';
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uRoadPaintedMap = { value: paintedTex };
+    shader.uniforms.uRoadSnowFloor = { value: snowFloor };
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+varying vec2 vRoadWorldXZ;`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+vec4 roadWp = modelMatrix * vec4( transformed, 1.0 );
+vRoadWorldXZ = roadWp.xz;`
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+uniform sampler2D uRoadPaintedMap;
+uniform float uRoadSnowFloor;
+varying vec2 vRoadWorldXZ;`
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+vec2 roadPaintedUv = (vec2(40.0) - vRoadWorldXZ) / 80.0;
+float roadInBounds = smoothstep(40.0, 38.0, max(abs(vRoadWorldXZ.x), abs(vRoadWorldXZ.y)));
+vec3 paintedRoadCol = texture2D(uRoadPaintedMap, clamp(roadPaintedUv, 0.0, 1.0)).rgb;
+diffuseColor.rgb = mix(diffuseColor.rgb, paintedRoadCol, roadInBounds);
+float roadSnowMask = roadInBounds * smoothstep(uRoadSnowFloor, uRoadSnowFloor + 0.25, dot(paintedRoadCol, vec3(0.2126, 0.7152, 0.0722)));`
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+roughnessFactor = mix(roughnessFactor, 0.82, roadSnowMask);`
+      );
+  };
+}
+
 export async function loadTownMaterials(): Promise<TownMaterialBank> {
   const loader = new THREE.TextureLoader();
   const windowGlowUniform = { value: 0.25 };
@@ -177,8 +225,14 @@ export async function loadTownMaterials(): Promise<TownMaterialBank> {
 
   const roadMaterials: Record<string, THREE.MeshStandardMaterial> = {};
   const roadSurfs = ['ROAD_STRAIGHT', 'ROAD_INTERSECTION', 'PAVERS', 'CURB'] as const;
-  await Promise.all(
-    roadSurfs.map(async (surf) => {
+  const paintedRoadTexPromise = loadTex(
+    loader,
+    './assets/roads/tex/roads_snow_painted_80m.webp',
+    true,
+    false
+  );
+  await Promise.all([
+    ...roadSurfs.map(async (surf) => {
       const [base, rough, norm] = await Promise.all([
         loadTex(loader, `./assets/roads/tex/${surf}_basecolor.webp`, true, true),
         loadTex(loader, `./assets/roads/tex/${surf}_roughness.webp`, false, true),
@@ -192,8 +246,14 @@ export async function loadTownMaterials(): Promise<TownMaterialBank> {
         roughness: 1.0,
         metalness: 0.0,
       });
-    })
-  );
+    }),
+    paintedRoadTexPromise,
+  ]);
+  const paintedRoadTex = await paintedRoadTexPromise;
+  for (const surf of roadSurfs) {
+    const snowFloor = surf === 'ROAD_STRAIGHT' || surf === 'ROAD_INTERSECTION' ? 0.2 : 0.42;
+    applyPaintedRoadOverlay(roadMaterials[surf], paintedRoadTex, snowFloor);
+  }
 
   return { buildingSlots, roadMaterials, windowGlowUniform, signGlowUniform };
 }
