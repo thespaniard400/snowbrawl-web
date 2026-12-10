@@ -36,6 +36,7 @@ export interface TownMaterialBank {
   roadMaterials: Record<string, THREE.MeshStandardMaterial>;
   windowGlowUniform: { value: number };
   signGlowUniform: { value: number };
+  uvBuildingMaterials: THREE.MeshStandardMaterial[];
 }
 
 function loadTex(
@@ -255,7 +256,7 @@ export async function loadTownMaterials(): Promise<TownMaterialBank> {
     applyPaintedRoadOverlay(roadMaterials[surf], paintedRoadTex, snowFloor);
   }
 
-  return { buildingSlots, roadMaterials, windowGlowUniform, signGlowUniform };
+  return { buildingSlots, roadMaterials, windowGlowUniform, signGlowUniform, uvBuildingMaterials: [] };
 }
 
 /**

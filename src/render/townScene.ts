@@ -152,6 +152,20 @@ export interface TownBuildResult {
   townSnowUniforms: SnowShaderUniforms;
 }
 
+async function loadGltfTex(
+  loader: THREE.TextureLoader,
+  url: string,
+  srgb: boolean
+): Promise<THREE.Texture> {
+  const tex = await loader.loadAsync(url);
+  tex.flipY = false;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
 export async function buildTownScene(
   bank: TownMaterialBank,
   dummyDecalTex: THREE.Texture,
@@ -191,10 +205,43 @@ export async function buildTownScene(
 
   // 2) Victorian Procedural Building Rows (NO hero buildings)
   onProgress?.('Loading Victorian storefronts…', 0.5);
-  const rowPlacements: Array<{ file: string; x: number; z: number; rotY: number; castShadow: boolean; fp: [number, number, number, number] }> = [
-    { file: 'row_west_v.glb', x: -TOWN.FRONT, z: 0, rotY: -Math.PI * 0.5, castShadow: true, fp: [-31.5, -TOWN.FRONT, -13.1, 13.9] },
-    { file: 'row_east_v.glb', x: TOWN.FRONT, z: 0, rotY: Math.PI * 0.5, castShadow: true, fp: [TOWN.FRONT, 31.5, -13.1, 13.9] },
-    { file: 'row_north_v.glb', x: 0, z: TOWN.FRONT, rotY: 0, castShadow: true, fp: [-13.1, 13.1, TOWN.FRONT, 31.0] },
+  const texLoader = new THREE.TextureLoader();
+  const [festAlb, festNorm, festRough] = await Promise.all([
+    loadGltfTex(texLoader, './assets/buildings/uv/festive_atlas_albedo.webp', true),
+    loadGltfTex(texLoader, './assets/buildings/uv/festive_atlas_normal.webp', false),
+    loadGltfTex(texLoader, './assets/buildings/uv/festive_atlas_roughness.webp', false),
+  ]);
+  const festiveDecorMat = new THREE.MeshStandardMaterial({
+    name: 'mat_festive_decor',
+    map: festAlb,
+    normalMap: festNorm,
+    roughnessMap: festRough,
+    roughness: 1.0,
+    metalness: 0.0,
+    envMapIntensity: 0.25,
+  });
+  const festiveBulbsMat = new THREE.MeshStandardMaterial({
+    name: 'mat_festive_bulbs',
+    color: 0xffebb0,
+    emissive: new THREE.Color(0xffd97a),
+    emissiveIntensity: 0.55 + bank.windowGlowUniform.value * 1.4,
+    roughness: 0.25,
+    metalness: 0.0,
+  });
+  bank.uvBuildingMaterials.push(festiveBulbsMat);
+
+  const rowPlacements: Array<{
+    file: string;
+    x: number;
+    z: number;
+    rotY: number;
+    castShadow: boolean;
+    uvKey?: 'west' | 'east' | 'north';
+    fp: [number, number, number, number];
+  }> = [
+    { file: 'row_west_uv.glb', x: -TOWN.FRONT, z: 0, rotY: -Math.PI * 0.5, castShadow: true, uvKey: 'west', fp: [-31.5, -TOWN.FRONT, -13.1, 13.9] },
+    { file: 'row_east_uv.glb', x: TOWN.FRONT, z: 0, rotY: Math.PI * 0.5, castShadow: true, uvKey: 'east', fp: [TOWN.FRONT, 31.5, -13.1, 13.9] },
+    { file: 'row_north_uv.glb', x: 0, z: TOWN.FRONT, rotY: 0, castShadow: true, uvKey: 'north', fp: [-13.1, 13.1, TOWN.FRONT, 31.0] },
     {
       file: 'row_ncorner_v.glb',
       x: TOWN.NORTH_CORNER_X,
@@ -217,7 +264,36 @@ export async function buildTownScene(
   await Promise.all(
     rowPlacements.map(async (p) => {
       const bldFile = useMobileLods ? p.file.replace('.glb', '_lod.glb') : p.file;
-      const gltf = await loader.loadAsync(`./assets/buildings/${bldFile}`);
+      let gltf: Awaited<ReturnType<typeof loader.loadAsync>>;
+      let uvRowMat: THREE.MeshStandardMaterial | null = null;
+
+      if (p.uvKey) {
+        const key = p.uvKey;
+        const [loadedGltf, rowAlb, rowNorm, rowRough, rowEm] = await Promise.all([
+          loader.loadAsync(`./assets/buildings/${bldFile}`),
+          loadGltfTex(texLoader, `./assets/buildings/uv/row_${key}_albedo.webp`, true),
+          loadGltfTex(texLoader, `./assets/buildings/uv/row_${key}_normal.webp`, false),
+          loadGltfTex(texLoader, `./assets/buildings/uv/row_${key}_roughness.webp`, false),
+          loadGltfTex(texLoader, `./assets/buildings/uv/row_${key}_emissive.webp`, true),
+        ]);
+        gltf = loadedGltf;
+        uvRowMat = new THREE.MeshStandardMaterial({
+          name: `mat_${key}_uv`,
+          map: rowAlb,
+          normalMap: rowNorm,
+          roughnessMap: rowRough,
+          emissiveMap: rowEm,
+          emissive: new THREE.Color(0xffffff),
+          emissiveIntensity: bank.windowGlowUniform.value * 1.4,
+          roughness: 1.0,
+          metalness: 0.0,
+          envMapIntensity: 0.25,
+        });
+        bank.uvBuildingMaterials.push(uvRowMat);
+      } else {
+        gltf = await loader.loadAsync(`./assets/buildings/${bldFile}`);
+      }
+
       const root = gltf.scene;
       root.name = `Proc_${p.file}`;
       root.position.set(p.x, 0, p.z);
@@ -228,8 +304,27 @@ export async function buildTownScene(
           mesh.castShadow = p.castShadow;
           mesh.receiveShadow = true;
           const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-          const mapped = mats.map((m) => resolveBuildingSlotMaterial(m.name, bank) ?? m);
-          mesh.material = Array.isArray(mesh.material) ? mapped : mapped[0];
+          if (uvRowMat) {
+            const matName = (Array.isArray(mesh.material) ? mesh.material[0]?.name : mesh.material?.name) ?? '';
+            if (matName.includes('festive_decor')) {
+              festiveDecorMat.normalScale.set(1.35, mesh.geometry.attributes.tangent ? 1.35 : -1.35);
+              mesh.material = festiveDecorMat;
+              mesh.castShadow = p.castShadow;
+              mesh.receiveShadow = true;
+            } else if (matName.includes('festive_bulbs')) {
+              mesh.material = festiveBulbsMat;
+              mesh.castShadow = false;
+              mesh.receiveShadow = false;
+            } else {
+              uvRowMat.normalScale.set(1.45, mesh.geometry.attributes.tangent ? 1.45 : -1.45);
+              mesh.material = uvRowMat;
+              mesh.castShadow = p.castShadow;
+              mesh.receiveShadow = true;
+            }
+          } else {
+            const mapped = mats.map((m) => resolveBuildingSlotMaterial(m.name, bank) ?? m);
+            mesh.material = Array.isArray(mesh.material) ? mapped : mapped[0];
+          }
         }
       });
       group.add(root);

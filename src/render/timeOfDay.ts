@@ -434,7 +434,11 @@ export class TimeOfDayRig {
       l.intensity = this.quality === 'high' ? spillI : 0;
     }
 
-    this.bank.windowGlowUniform.value = THREE.MathUtils.lerp(a.windowGlow, b.windowGlow, uLamp);
+    const winGlow = THREE.MathUtils.lerp(a.windowGlow, b.windowGlow, uLamp);
+    this.bank.windowGlowUniform.value = winGlow;
+    for (const m of this.bank.uvBuildingMaterials) {
+      m.emissiveIntensity = (m.name.includes('festive_bulbs') ? 0.55 : 0.0) + winGlow * 1.4;
+    }
   }
 
   resize(width: number, height: number): void {
