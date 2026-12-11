@@ -4,8 +4,9 @@ import { MenuLobberController } from './menuLobber';
 import { BoulderSim, SnowballSim } from './projectiles';
 import { SnowFieldSim } from './snowField';
 import { SnowMenuSim, SnowMenuWordId } from './snowMenu';
+import { TutorialSim } from './tutorialSim';
 
-export type GameMode = 'menu' | 'story' | 'versus' | 'practice';
+export type GameMode = 'menu' | 'story' | 'versus' | 'practice' | 'tutorial';
 export type MatchPhase = 'menu' | 'playing' | 'round_over' | 'match_over';
 
 export interface TownInteractionTarget {
@@ -24,6 +25,7 @@ export class GameWorld {
   readonly boulders: BoulderSim[] = [];
   readonly events: SimEvent[] = [];
   readonly bots = new Map<string, BotBrain>();
+  readonly tutorial = new TutorialSim();
   private readonly menuLobbers = new Map<string, MenuLobberController>();
 
   mode: GameMode = 'menu';
@@ -57,7 +59,7 @@ export class GameWorld {
   }
 
   get desiredTodClock(): number {
-    if (this.mode === 'menu' || this.mode === 'practice') return 0;
+    if (this.mode === 'menu' || this.mode === 'practice' || this.mode === 'tutorial') return 0;
     const tStart = (Math.max(1, this.round) - 1) % 3;
     if (this.matchPhase === 'playing') {
       const progress = Math.min(1, Math.max(0, this.roundElapsed / this.roundTimeLimit));
@@ -207,6 +209,12 @@ export class GameWorld {
       return;
     }
 
+    if (mode === 'tutorial') {
+      this.matchPhase = 'playing';
+      this.tutorial.start(this.field, this.fighters, this.snowballs, this.boulders);
+      return;
+    }
+
     // Story (3v3 Co-op vs Bots) or Versus (3v3 Red vs Blue)
     this.matchPhase = 'playing';
     const redZ = [0, -4.0, 4.0];
@@ -249,7 +257,8 @@ export class GameWorld {
   selectMenuWord(id: SnowMenuWordId): void {
     if (id === 'Story') this.startMode('story', true);
     else if (id === 'Versus') this.startMode('versus', true);
-    else if (id === 'HowToPlay' || id === 'Settings' || id === 'Invite') {
+    else if (id === 'HowToPlay') this.startMode('tutorial', true);
+    else if (id === 'Settings' || id === 'Invite') {
       this.pendingMenuAction = id;
       this.menu.reset();
     }
@@ -286,6 +295,8 @@ export class GameWorld {
   resetAll(): void {
     if (this.mode === 'story' || this.mode === 'versus') {
       this.startMode(this.mode, true);
+    } else if (this.mode === 'tutorial') {
+      this.tutorial.restartCurrentStage(this.field, this.fighters, this.snowballs, this.boulders);
     } else {
       this.field.resetField();
       this.reviveAll();
@@ -341,13 +352,16 @@ export class GameWorld {
       let inp: FighterInput;
       if (f.isHuman) {
         if (f.id === 'p1') {
-          inp = humanInputs['p1'] ?? createIdleInput(f.aimYaw);
+          const rawP1 = humanInputs['p1'] ?? createIdleInput(f.aimYaw);
+          inp = this.mode === 'tutorial' ? this.tutorial.filterPlayerInput(rawP1) : rawP1;
         } else {
           inp = humanInputs[f.id] ?? p2HumanInput ?? createIdleInput(f.aimYaw);
         }
       } else if (this.matchPhase === 'menu') {
         const lobber = this.menuLobbers.get(f.id);
         inp = lobber ? lobber.step(clampedDt, f, this.fighters) : createIdleInput(f.aimYaw);
+      } else if (this.mode === 'tutorial') {
+        inp = this.tutorial.getCpuInput(f, clampedDt, this.fighters);
       } else if (this.matchPhase === 'playing') {
         const bot = this.bots.get(f.id);
         inp = bot ? bot.step(clampedDt, f, this.field, this.fighters) : createIdleInput(f.aimYaw);
@@ -374,6 +388,17 @@ export class GameWorld {
     // Check living town interactions (cars & pedestrians)
     for (const t of townTargets) {
       t.handleHits(this.snowballs, this.boulders, this.field, emit);
+    }
+
+    if (this.mode === 'tutorial') {
+      this.tutorial.step(clampedDt, this.field, this.fighters, this.snowballs, this.boulders, emit);
+      for (let i = this.snowballs.length - 1; i >= 0; i--) {
+        if (!this.snowballs[i].alive) this.snowballs.splice(i, 1);
+      }
+      for (let i = this.boulders.length - 1; i >= 0; i--) {
+        if (!this.boulders[i].alive) this.boulders.splice(i, 1);
+      }
+      return;
     }
 
     for (let i = this.snowballs.length - 1; i >= 0; i--) {

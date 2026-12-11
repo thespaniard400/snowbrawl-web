@@ -46,7 +46,9 @@ export type SimEvent =
       speedScale?: number;
       life?: number;
     }
-  | { type: 'car_hit' | 'car_horn' | 'car_skid' | 'car_crash' | 'car_pass'; x: number; y: number; z: number };
+  | { type: 'car_hit' | 'car_horn' | 'car_skid' | 'car_crash' | 'car_pass'; x: number; y: number; z: number }
+  | { type: 'tutorial_step'; x: number; z: number }
+  | { type: 'tutorial_clear'; stage: number; isFinal: boolean };
 
 export function createIdleInput(aimYaw = 0): FighterInput {
   return {
@@ -187,7 +189,7 @@ export class FighterSim {
   snowballs = 3;
   readonly maxSnowballs = 3;
   hitsTaken = 0;
-  readonly hitsToKnockout = 3;
+  hitsToKnockout = 3;
   knockedOut = false;
   fallYaw = 0;
   koTimer = 0;
@@ -845,7 +847,13 @@ export class FighterSim {
         speed01 *
         (Math.sin(this.rollWobbleTime * 2.7) + 0.5 * Math.sin(this.rollWobbleTime * 6.1 + 1.3)) *
         2.2;
-      this.aimYaw = wrapAngle(this.aimYaw - ((input.turnInput * turnRate + wobbleDeg) * Math.PI * dt) / 180);
+      const maxTurnRad = (turnRate * Math.PI * dt) / 180;
+      const wobbleRad = (wobbleDeg * Math.PI * dt) / 180;
+      if (this.isHuman && input.hasAim && Math.abs(input.turnInput) <= 0.05) {
+        this.aimYaw = wrapAngle(stepTowardsAngle(this.aimYaw, input.aimYaw, maxTurnRad) - wobbleRad);
+      } else {
+        this.aimYaw = wrapAngle(this.aimYaw - ((input.turnInput * turnRate + wobbleDeg) * Math.PI * dt) / 180);
+      }
 
       const ramp = clamp(this.rollElapsed / Math.max(this.rollRampTime, 0.01), 0, 1);
       const smoothRamp = ramp * ramp * (3 - 2 * ramp);

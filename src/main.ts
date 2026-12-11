@@ -19,6 +19,7 @@ import { MayaCameraController } from './render/mayaCamera';
 import { KidRig, loadKidTemplate } from './render/kidRig';
 import { ProjectileRenderer } from './render/projectileRenderer';
 import { SnowMenuRenderer } from './render/snowMenuRenderer';
+import { TutorialRenderer } from './render/tutorialRenderer';
 import { TownTrafficRenderer } from './render/townTrafficRenderer';
 import { TownCrowdRenderer } from './render/townCrowdRenderer';
 import { SleighFlyover } from './render/sleighFlyover';
@@ -177,6 +178,9 @@ async function main(): Promise<void> {
   const snowMenuRenderer = new SnowMenuRenderer(world.menu);
   scene.add(snowMenuRenderer.group);
   scene.add(snowMenuRenderer.lobbyGroup);
+
+  const tutorialRenderer = new TutorialRenderer();
+  scene.add(tutorialRenderer.group);
 
   const projectileRenderer = new ProjectileRenderer();
   scene.add(projectileRenderer.group);
@@ -489,6 +493,24 @@ async function main(): Promise<void> {
     onResetCam: () => mayaCam.resetToArenaCam(),
     onToggleMute: toggleMute,
     onOpenSettings: () => settingsModal.setOpen(true),
+    onSkipTutorialStep: () => {
+      if (online.isConnected || world.mode !== 'tutorial') return;
+      world.tutorial.skipStage(sim, world.fighters, world.snowballs, world.boulders);
+      snowMesh.decals.clear();
+      snowMesh.sync();
+      syncKidRigs();
+    },
+    onStartStory: () => {
+      if (online.isConnected) return;
+      manualTodOverride = false;
+      world.startMode('story', true);
+      lastAutoTod = 0;
+      tod.setClock(0);
+      lightingPanel.syncFromModel();
+      snowMesh.decals.clear();
+      snowMesh.sync();
+      syncKidRigs();
+    },
   });
   gameHud.setToolMode(currentToolMode);
   gameHud.setCoop(initialCoop);
@@ -619,8 +641,28 @@ async function main(): Promise<void> {
       lastTime = performance.now();
     },
     onTryPractice: () => {
+      if (online.isConnected) {
+        online.disconnect();
+        onlineModal.setRoomContext(null, false);
+        lobbyBar.sync(false, null, null, 0, false);
+      }
       manualTodOverride = false;
       world.startMode('practice', true);
+      snowMesh.decals.clear();
+      snowMesh.sync();
+      syncKidRigs();
+    },
+    onTryTutorial: () => {
+      if (online.isConnected) {
+        online.disconnect();
+        onlineModal.setRoomContext(null, false);
+        lobbyBar.sync(false, null, null, 0, false);
+      }
+      manualTodOverride = false;
+      world.startMode('tutorial', true);
+      lastAutoTod = 0;
+      tod.setClock(0);
+      lightingPanel.syncFromModel();
       snowMesh.decals.clear();
       snowMesh.sync();
       syncKidRigs();
@@ -792,6 +834,12 @@ async function main(): Promise<void> {
         case 'car_pass':
           sfx.playAt('CarPass', ev.x, ev.y, ev.z, camera, 0.28, 1.0, 0.06);
           break;
+        case 'tutorial_step':
+          sfx.playTutorialChime();
+          break;
+        case 'tutorial_clear':
+          sfx.playTutorialFanfare(ev.isFinal);
+          break;
         case 'burst':
           projectileRenderer.spawnBurst(
             ev.x,
@@ -811,6 +859,8 @@ async function main(): Promise<void> {
 
   let prevOnlinePhase: string | null = null;
   let onlineMenuWasThrowHeld = false;
+  let lastTutorialStageSeq = -1;
+  let lastTutorialWallResetSeq = -1;
   let fpsAccum = 0;
   let fpsFrames = 0;
   let lastAutoTod = tod.getClock();
@@ -915,6 +965,7 @@ async function main(): Promise<void> {
 
       snowMenuRenderer.sync(inLobby, world.menu, sim, dt, menuSunDir, snowMesh.uniforms, votedWordId);
       snowMenuRenderer.syncOnlineLobby(false, sim, me?.team ?? 0, menuSunDir, snowMesh.uniforms);
+      tutorialRenderer.sync(false, world.tutorial, sim, dt, inputMgr.getInputMode(), menuSunDir, snowMesh.uniforms);
       trafficRenderer.sync(traffic);
       crowdRenderer.sync(crowd, dt);
       sleighFlyover.sync(dt, snap.round, snap.roomElapsed, snap.phase === 'playing');
@@ -965,11 +1016,24 @@ async function main(): Promise<void> {
           snowMesh.decals.clear();
           snowMesh.sync();
           syncKidRigs();
-          if (prevMode === 'menu' && (world.mode === 'story' || world.mode === 'versus') && !manualTodOverride) {
+          if (world.mode === 'tutorial') {
+            lastTutorialStageSeq = world.tutorial.stageChangeSeq;
+            lastTutorialWallResetSeq = world.tutorial.wallResetSeq;
+          }
+          if (prevMode === 'menu' && (world.mode === 'story' || world.mode === 'versus' || world.mode === 'tutorial') && !manualTodOverride) {
             lastAutoTod = 0;
             tod.setClock(0);
             lightingPanel.syncFromModel();
           }
+        } else if (
+          world.mode === 'tutorial' &&
+          (world.tutorial.stageChangeSeq !== lastTutorialStageSeq || world.tutorial.wallResetSeq !== lastTutorialWallResetSeq)
+        ) {
+          lastTutorialStageSeq = world.tutorial.stageChangeSeq;
+          lastTutorialWallResetSeq = world.tutorial.wallResetSeq;
+          snowMesh.decals.clear();
+          snowMesh.sync();
+          syncKidRigs();
         }
 
         // Smooth forward TOD progression (Day -> Evening -> Night -> Dawn -> Day)
@@ -999,6 +1063,15 @@ async function main(): Promise<void> {
         menuSunDir.copy(tod.sun.position).sub(tod.sun.target.position).normalize();
         snowMenuRenderer.sync(world.mode === 'menu', world.menu, sim, dt, menuSunDir, snowMesh.uniforms);
         snowMenuRenderer.syncOnlineLobby(false, sim, 0, menuSunDir, snowMesh.uniforms);
+        tutorialRenderer.sync(
+          world.mode === 'tutorial',
+          world.tutorial,
+          sim,
+          dt,
+          inputMgr.getInputMode(),
+          menuSunDir,
+          snowMesh.uniforms
+        );
         trafficRenderer.sync(traffic);
         crowdRenderer.sync(crowd, dt);
         sleighFlyover.sync(dt, world.round, world.roundElapsed, world.matchPhase === 'playing');
@@ -1033,6 +1106,7 @@ async function main(): Promise<void> {
     }
 
     bank.christmasTimeUniform.value += dt;
+    town.christmasLights.visible = bank.windowGlowUniform.value > 0.3;
     const curClock = wrapTodClock(tod.getClock());
     let nightFactor = 0;
     if (curClock >= 0.4 && curClock < 1.2) {

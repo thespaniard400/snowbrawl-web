@@ -17,6 +17,8 @@ export interface GameHudCallbacks {
   onResetCam: () => void;
   onToggleMute: () => void;
   onOpenSettings: () => void;
+  onSkipTutorialStep?: () => void;
+  onStartStory?: () => void;
 }
 
 const TOD_NAMES = ['DAY', 'EVENING', 'NIGHT'] as const;
@@ -59,6 +61,9 @@ export class GameHud {
 
   private readonly menuBarEl: HTMLElement;
   private readonly menuPromptEl: HTMLElement;
+  private readonly tutorialBarEl: HTMLElement;
+  private readonly tutorialStepEl: HTMLElement;
+  private readonly cb: GameHudCallbacks;
 
   private readonly p1Els: PlayerCardEls;
   private readonly p2Els: PlayerCardEls;
@@ -70,8 +75,14 @@ export class GameHud {
     this.showDebugCards ||
     (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('fps') === '1');
   private controlsHidden = false;
+  private lastMenuPromptHtml = '';
+  private lastPadBadgeText = '';
+  private lastRoundText = '';
+  private lastClockText = '';
+  private lastTutorialStepText = '';
 
   constructor(hudRoot: HTMLElement, cb: GameHudCallbacks) {
+    this.cb = cb;
     this.topPanel = document.createElement('div');
     this.topPanel.className = 'hud-panel';
     for (const ev of ['mousedown', 'mouseup', 'pointerdown', 'wheel']) {
@@ -154,6 +165,24 @@ export class GameHud {
     `;
     hudRoot.appendChild(this.menuBarEl);
 
+    // Compact top-center How To Play tutorial pill
+    this.tutorialBarEl = document.createElement('div');
+    this.tutorialBarEl.id = 'tutorial-bar';
+    this.tutorialBarEl.style.cssText =
+      'position:absolute;top:14px;left:50%;transform:translateX(-50%);display:none;align-items:center;gap:10px;pointer-events:auto;background:rgba(13,19,32,0.84);backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,0.16);border-radius:12px;padding:7px 14px;box-shadow:0 8px 24px rgba(0,0,0,0.4);';
+    for (const ev of ['mousedown', 'mouseup', 'pointerdown']) {
+      this.tutorialBarEl.addEventListener(ev, (e) => e.stopPropagation());
+    }
+    this.tutorialBarEl.innerHTML = `
+      <span class="sb-round" id="tut-step-label">HOW TO PLAY · STEP 1 / 5</span>
+      <button class="hud-btn" id="btn-tut-skip">Skip</button>
+      <button class="hud-btn" id="btn-tut-menu">Menu</button>
+    `;
+    hudRoot.appendChild(this.tutorialBarEl);
+    this.tutorialStepEl = this.tutorialBarEl.querySelector('#tut-step-label')!;
+    this.tutorialBarEl.querySelector('#btn-tut-skip')?.addEventListener('click', () => this.cb.onSkipTutorialStep?.());
+    this.tutorialBarEl.querySelector('#btn-tut-menu')?.addEventListener('click', () => this.cb.onReturnToMenu());
+
     // Bottom player cards
     this.cardsWrap = document.createElement('div');
     this.cardsWrap.id = 'player-hud';
@@ -207,7 +236,13 @@ export class GameHud {
     this.topPanel.querySelector('#btn-settings')?.addEventListener('click', cb.onOpenSettings);
 
     this.btnNextRound.addEventListener('click', cb.onNextRound);
-    this.btnPlayAgain.addEventListener('click', cb.onResetSnow);
+    this.btnPlayAgain.addEventListener('click', () => {
+      if (this.btnPlayAgain.dataset.mode === 'tutorial_story' && this.cb.onStartStory) {
+        this.cb.onStartStory();
+      } else {
+        this.cb.onResetSnow();
+      }
+    });
     this.btnBannerMenu.addEventListener('click', cb.onReturnToMenu);
 
     this.setToolMode('play');
@@ -267,34 +302,48 @@ export class GameHud {
   }
 
   updatePadBadge(padCount: number, inputMode: ActiveInputMode, coop: boolean): void {
+    let nextText: string;
     if (coop) {
       if (padCount === 0) {
-        this.padBadgeEl.textContent = '2P Co-op: connect a Gamepad for P2';
+        nextText = '2P Co-op: connect a Gamepad for P2';
       } else {
-        this.padBadgeEl.textContent =
+        nextText =
           padCount >= 2 ? '2P Co-op: Pad 1 -> P1, Pad 2 -> P2' : '2P Co-op: P1 + Pad 1 -> P2';
       }
-      return;
-    }
-    if (inputMode === 'touch') {
-      this.padBadgeEl.textContent = 'Input: Touch (Phone / Tablet)';
+    } else if (inputMode === 'touch') {
+      nextText = 'Input: Touch (Phone / Tablet)';
     } else if (inputMode === 'gamepad' && padCount > 0) {
-      this.padBadgeEl.textContent = `Input: Gamepad (${padCount} connected)`;
+      nextText = `Input: Gamepad (${padCount} connected)`;
     } else if (padCount > 0) {
-      this.padBadgeEl.textContent = `Input: KBM (${padCount} pad connected)`;
+      nextText = `Input: KBM (${padCount} pad connected)`;
     } else {
-      this.padBadgeEl.textContent = 'Input: Keyboard + Mouse (Touch & Pad ready)';
+      nextText = 'Input: Keyboard + Mouse (Touch & Pad ready)';
+    }
+    if (nextText !== this.lastPadBadgeText) {
+      this.lastPadBadgeText = nextText;
+      this.padBadgeEl.textContent = nextText;
     }
   }
 
   syncWorld(world: GameWorld, todClock: number, isTouch = false): void {
     const isMatch = world.mode === 'story' || world.mode === 'versus';
+    const isTutorial = world.mode === 'tutorial';
     this.scoreboardEl.style.display = isMatch ? 'flex' : 'none';
     this.menuBarEl.style.display = world.mode === 'menu' ? 'flex' : 'none';
+    this.tutorialBarEl.style.display = isTutorial ? 'flex' : 'none';
+
+    if (isTutorial) {
+      const stepTxt = `HOW TO PLAY · STEP ${world.tutorial.stageIndex + 1} / ${world.tutorial.stageCount}`;
+      if (stepTxt !== this.lastTutorialStepText) {
+        this.lastTutorialStepText = stepTxt;
+        this.tutorialStepEl.textContent = stepTxt;
+      }
+    }
 
     if (world.mode === 'menu') {
       const hov = world.menu.hoveredId;
       const actionHint = isTouch ? 'tap <b>THROW</b>' : 'press <b>THROW (Left Click / RT)</b>';
+      let nextPrompt: string;
       if (hov) {
         const label =
           hov === 'HowToPlay'
@@ -304,10 +353,14 @@ export class GameHud {
               : hov === 'Invite'
                 ? 'INVITE / HOST'
                 : hov.toUpperCase();
-        this.menuPromptEl.innerHTML = `Standing on <b>${label}</b> — ${actionHint} to select!`;
+        nextPrompt = `Standing on <b>${label}</b> — ${actionHint} to select!`;
       } else {
-        this.menuPromptEl.innerHTML =
+        nextPrompt =
           `Walk onto <b>STORY</b>, <b>VERSUS</b>, <b>HOW TO PLAY</b>, <b>SETTINGS</b>, or <b>INVITE / HOST</b> and ${actionHint} to select`;
+      }
+      if (nextPrompt !== this.lastMenuPromptHtml) {
+        this.lastMenuPromptHtml = nextPrompt;
+        this.menuPromptEl.innerHTML = nextPrompt;
       }
     }
 
@@ -315,11 +368,19 @@ export class GameHud {
       this.sbRedScoreEl.textContent = String(world.teamWins[0]);
       this.sbBlueScoreEl.textContent = String(world.teamWins[1]);
       const todName = todLabel(todClock);
-      this.sbRoundEl.textContent = `ROUND ${world.round} · ${todName}`;
+      const nextRoundTxt = `ROUND ${world.round} · ${todName}`;
+      if (nextRoundTxt !== this.lastRoundText) {
+        this.lastRoundText = nextRoundTxt;
+        this.sbRoundEl.textContent = nextRoundTxt;
+      }
       const sec = Math.ceil(world.roundTimeLeft);
       const mm = Math.floor(sec / 60);
       const ss = String(sec % 60).padStart(2, '0');
-      this.sbClockEl.textContent = `${mm}:${ss}`;
+      const nextClockTxt = `${mm}:${ss}`;
+      if (nextClockTxt !== this.lastClockText) {
+        this.lastClockText = nextClockTxt;
+        this.sbClockEl.textContent = nextClockTxt;
+      }
 
       const redAlive = world.countStanding(0);
       const blueAlive = world.countStanding(1);
@@ -329,7 +390,15 @@ export class GameHud {
       }
     }
 
-    if (world.matchPhase === 'round_over') {
+    if (isTutorial && world.tutorial.completed) {
+      this.bannerEl.style.display = 'flex';
+      this.bannerTitleEl.textContent = 'HOW TO PLAY COMPLETE!';
+      this.bannerSubEl.textContent = "You've mastered moving, packing, throwing, lobbing, building forts, and boulders.";
+      this.btnNextRound.style.display = 'none';
+      this.btnPlayAgain.style.display = 'inline-block';
+      this.btnPlayAgain.textContent = 'Play Story';
+      this.btnPlayAgain.dataset.mode = 'tutorial_story';
+    } else if (world.matchPhase === 'round_over') {
       this.bannerEl.style.display = 'flex';
       const wTxt = world.lastRoundWinner === 0 ? 'RED TEAM WINS' : world.lastRoundWinner === 1 ? 'BLUE TEAM WINS' : 'ROUND DRAW';
       this.bannerTitleEl.textContent = `${wTxt} ROUND ${world.round}!`;
@@ -337,6 +406,8 @@ export class GameHud {
       this.bannerSubEl.textContent = `Score: Red ${world.teamWins[0]} – ${world.teamWins[1]} Blue · Next: Round ${world.round + 1} (${nextTod})`;
       this.btnNextRound.style.display = 'inline-block';
       this.btnPlayAgain.style.display = 'none';
+      this.btnPlayAgain.textContent = 'Play Again';
+      delete this.btnPlayAgain.dataset.mode;
     } else if (world.matchPhase === 'match_over') {
       this.bannerEl.style.display = 'flex';
       const champ =
@@ -345,6 +416,8 @@ export class GameHud {
       this.bannerSubEl.textContent = `Final Score: Red ${world.teamWins[0]} – ${world.teamWins[1]} Blue`;
       this.btnNextRound.style.display = 'none';
       this.btnPlayAgain.style.display = 'inline-block';
+      this.btnPlayAgain.textContent = 'Play Again';
+      delete this.btnPlayAgain.dataset.mode;
     } else {
       this.bannerEl.style.display = 'none';
     }
@@ -394,21 +467,27 @@ export class GameHud {
     const inMatch = !inLobby;
     this.scoreboardEl.style.display = inMatch ? 'flex' : 'none';
     this.menuBarEl.style.display = inLobby ? 'flex' : 'none';
+    this.tutorialBarEl.style.display = 'none';
 
     if (inLobby) {
       const actionHint = isTouch ? 'tap <b>THROW</b>' : 'press <b>THROW (Left Click / RT)</b>';
+      let nextPrompt: string;
       if (hoveredWord === 'Story') {
-        this.menuPromptEl.innerHTML = `Standing on <b>STORY</b> — ${actionHint} to vote Story Co-op!`;
+        nextPrompt = `Standing on <b>STORY</b> — ${actionHint} to vote Story Co-op!`;
       } else if (hoveredWord === 'Versus') {
-        this.menuPromptEl.innerHTML = `Standing on <b>VERSUS</b> — ${actionHint} to vote 3v3 Versus!`;
+        nextPrompt = `Standing on <b>VERSUS</b> — ${actionHint} to vote 3v3 Versus!`;
       } else if (hoveredWord === 'Invite') {
-        this.menuPromptEl.innerHTML = `Standing on <b>INVITE / HOST</b> — ${actionHint} to copy invite link or switch rooms!`;
+        nextPrompt = `Standing on <b>INVITE / HOST</b> — ${actionHint} to copy invite link or switch rooms!`;
       } else if (hoveredWord === 'HowToPlay') {
-        this.menuPromptEl.innerHTML = `Standing on <b>HOW TO PLAY</b> — ${actionHint} to view controls`;
+        nextPrompt = `Standing on <b>HOW TO PLAY</b> — ${actionHint} to view controls`;
       } else if (hoveredWord === 'Settings') {
-        this.menuPromptEl.innerHTML = `Standing on <b>SETTINGS</b> — ${actionHint} to open settings`;
+        nextPrompt = `Standing on <b>SETTINGS</b> — ${actionHint} to open settings`;
       } else {
-        this.menuPromptEl.innerHTML = `Walk onto <b>STORY</b> (co-op) or <b>VERSUS</b> (PvP) and ${actionHint} to choose together`;
+        nextPrompt = `Walk onto <b>STORY</b> (co-op) or <b>VERSUS</b> (PvP) and ${actionHint} to choose together`;
+      }
+      if (nextPrompt !== this.lastMenuPromptHtml) {
+        this.lastMenuPromptHtml = nextPrompt;
+        this.menuPromptEl.innerHTML = nextPrompt;
       }
     }
 
@@ -417,11 +496,19 @@ export class GameHud {
       this.sbBlueScoreEl.textContent = String(snap.wins[1]);
       const todName = todLabel(todClock);
       const modeTag = snap.matchMode === 'story' ? 'STORY' : 'VERSUS';
-      this.sbRoundEl.textContent = `${modeTag} R${snap.round} · ${todName}`;
+      const nextRoundTxt = `${modeTag} R${snap.round} · ${todName}`;
+      if (nextRoundTxt !== this.lastRoundText) {
+        this.lastRoundText = nextRoundTxt;
+        this.sbRoundEl.textContent = nextRoundTxt;
+      }
       const sec = Math.ceil(snap.timeLeft);
       const mm = Math.floor(sec / 60);
       const ss = String(sec % 60).padStart(2, '0');
-      this.sbClockEl.textContent = `${mm}:${ss}`;
+      const nextClockTxt = `${mm}:${ss}`;
+      if (nextClockTxt !== this.lastClockText) {
+        this.lastClockText = nextClockTxt;
+        this.sbClockEl.textContent = nextClockTxt;
+      }
 
       const redAlive = snap.fighters.filter((f) => f.t === 0 && f.ko === 0).length;
       const blueAlive = snap.fighters.filter((f) => f.t === 1 && f.ko === 0).length;

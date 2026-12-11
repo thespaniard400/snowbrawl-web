@@ -89,6 +89,9 @@ export class LightingPanel {
     this.root.classList.toggle('collapsed', next);
     this.bodyEl.style.display = next ? 'none' : 'flex';
     this.collapseBtn.textContent = next ? 'Show (L)' : 'Hide (L)';
+    if (!next) {
+      this.syncFromModel();
+    }
   }
 
   private section(label: string): HTMLElement {
@@ -321,6 +324,7 @@ export class LightingPanel {
   }
 
   syncFromModel(): void {
+    if (this.collapsed) return;
     const t = this.tod.getClock();
     const active = this.tod.getActiveKeyIndex();
     const k = this.tod.getKey(active);

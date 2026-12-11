@@ -15,7 +15,8 @@
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SnowbrawlRoom"] }],
   "observability": {
     "enabled": true,
-    "traces": { "enabled": true }
+    "head_sampling_rate": 0.05,
+    "traces": { "enabled": false }
   },
   "vars": {
     "ALLOWED_ORIGINS": "https://games.jorgecereijo.com",

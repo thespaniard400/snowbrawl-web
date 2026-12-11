@@ -411,7 +411,7 @@ export class InputManager {
     const [mx, mz] = this.computeMoveVector(forward, right, out.aimYaw);
     out.moveX = mx;
     out.moveZ = mz;
-    out.turnInput = right;
+    out.turnInput = 0;
     out.jumpPressed = this.keys.has('Space');
     out.throwHeld = this.lmbDown;
     out.rollHeld = this.rmbDown;

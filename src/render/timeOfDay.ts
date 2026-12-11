@@ -340,6 +340,9 @@ export class TimeOfDayRig {
 
   setShowSunGizmo(show: boolean): void {
     this.sunGizmo.visible = show;
+    if (show) {
+      this.setClock(this.clock);
+    }
   }
 
   getShowSunGizmo(): boolean {
@@ -461,18 +464,20 @@ export class TimeOfDayRig {
     this.sun.position.set(tx + dx * dist, dy * dist, tz + dz * dist);
     this.sun.intensity = Math.max(0, Number.isFinite(sunIntensity) ? sunIntensity : 0);
 
-    // Update 3D sun helper gizmo at comfortable viewport scale (22 m radius)
-    const gizmoDist = 22;
-    const gx = tx + dx * gizmoDist;
-    const gy = dy * gizmoDist;
-    const gz = tz + dz * gizmoDist;
-    this.sunOrb.position.set(gx, gy, gz);
-    this.sunOrbMat.color.copy(this.sun.color);
-    this.sunTargetRing.position.set(tx, 0.08, tz);
-    const linePos = this.sunRayLine.geometry.getAttribute('position') as THREE.BufferAttribute;
-    linePos.setXYZ(0, tx, 0.08, tz);
-    linePos.setXYZ(1, gx, gy, gz);
-    linePos.needsUpdate = true;
+    // Update 3D sun helper gizmo only when visible
+    if (this.sunGizmo.visible) {
+      const gizmoDist = 22;
+      const gx = tx + dx * gizmoDist;
+      const gy = dy * gizmoDist;
+      const gz = tz + dz * gizmoDist;
+      this.sunOrb.position.set(gx, gy, gz);
+      this.sunOrbMat.color.copy(this.sun.color);
+      this.sunTargetRing.position.set(tx, 0.08, tz);
+      const linePos = this.sunRayLine.geometry.getAttribute('position') as THREE.BufferAttribute;
+      linePos.setXYZ(0, tx, 0.08, tz);
+      linePos.setXYZ(1, gx, gy, gz);
+      linePos.needsUpdate = true;
+    }
 
     this.hemi.color.copy(a.skyColor).lerp(b.skyColor, u);
     this.hemi.groundColor.copy(a.groundColor).lerp(b.groundColor, u);

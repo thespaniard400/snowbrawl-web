@@ -3,7 +3,7 @@ import { SnowFieldSim } from '../sim/snowField';
 import { SnowMenuSim, SnowMenuWord, SnowMenuWordId } from '../sim/snowMenu';
 import { getSnowPillowTileTexture, SnowShaderUniforms } from './snowFieldMesh';
 
-interface WordUniforms {
+export interface WordUniforms {
   uTextMap: { value: THREE.Texture };
   uGlow: { value: number };
   uGlowColor: { value: THREE.Color };
@@ -40,7 +40,7 @@ interface LobbyDecalSpec {
   glow: number;
 }
 
-function createCarvedTextMaterial(
+export function createCarvedTextMaterial(
   tex: THREE.Texture,
   wordW: number,
   wordH: number,

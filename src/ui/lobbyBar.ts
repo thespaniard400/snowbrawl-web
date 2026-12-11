@@ -58,6 +58,7 @@ export class LobbyBar {
 
   private myTeam: 0 | 1 = 0;
   private copyResetTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastSyncKey = '';
 
   constructor(parent: HTMLElement, cb: LobbyBarCallbacks) {
     this.root = document.createElement('div');
@@ -160,6 +161,9 @@ export class LobbyBar {
     inOfflineMenu = false
   ): void {
     if (!online || !snap) {
+      const offKey = `off|${inOfflineMenu ? 1 : 0}`;
+      if (offKey === this.lastSyncKey) return;
+      this.lastSyncKey = offKey;
       if (!inOfflineMenu) {
         this.root.style.display = 'none';
         return;
@@ -173,6 +177,16 @@ export class LobbyBar {
     }
 
     const inLobby = snap.phase === 'lobby';
+    const nPlayers = snap.players.length;
+    const me = snap.players.find((p) => p.id === localPlayerId);
+    this.myTeam = me?.team ?? 0;
+    const isHost = Boolean(localPlayerId && snap.hostId === localPlayerId);
+    const pingBucket = pingMs > 0 ? Math.round(pingMs / 10) : 0;
+    const statusText = formatLobbyStatusText(snap, isHost);
+    const onKey = `on|${snap.phase}|${snap.room}|${snap.isPublic ? 1 : 0}|${nPlayers}|${snap.hostId ?? ''}|${localPlayerId ?? ''}|${this.myTeam}|${pingBucket}|${statusText}`;
+    if (onKey === this.lastSyncKey) return;
+    this.lastSyncKey = onKey;
+
     this.root.style.display = 'flex';
     this.root.classList.toggle('in-match', !inLobby);
     this.offlineRow.style.display = 'none';
@@ -184,10 +198,6 @@ export class LobbyBar {
     this.btnCopy.dataset.room = snap.room;
     this.btnCopy.style.display = inLobby ? 'inline-block' : 'none';
 
-    const nPlayers = snap.players.length;
-    const me = snap.players.find((p) => p.id === localPlayerId);
-    this.myTeam = me?.team ?? 0;
-    const isHost = Boolean(localPlayerId && snap.hostId === localPlayerId);
     this.countsEl.textContent = isHost ? `${nPlayers}/6 in lobby · Host` : `${nPlayers}/6 in lobby`;
 
     this.btnSwap.style.display = inLobby ? 'inline-block' : 'none';
@@ -196,6 +206,6 @@ export class LobbyBar {
     this.btnStartVersus.style.display = inLobby && isHost ? 'inline-block' : 'none';
     this.btnLobby.style.display = !inLobby && isHost ? 'inline-block' : 'none';
 
-    this.infoEl.textContent = formatLobbyStatusText(snap, isHost);
+    this.infoEl.textContent = statusText;
   }
 }

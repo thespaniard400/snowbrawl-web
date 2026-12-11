@@ -119,31 +119,40 @@ function createHeadlightBeamTexture(): THREE.CanvasTexture {
  * 1. Wide close-range ground light pool (3.3m at bumper z=-0.35 to 4.7m at z=+4.85)
  * 2. Soft low-beam nose wash sheet (z=-0.05 y=0.46 to z=+3.10 y=0.04)
  */
-function createHeadlightBeamGeometry(): THREE.BufferGeometry {
-  const positions = new Float32Array([
-    // Quad 1: Ground pool (z=-0.35 near bumper v=1, z=4.85 far v=0)
-    -1.65, 0.0, -0.35,
-     1.65, 0.0, -0.35,
-    -2.35, 0.0,  4.85,
-     2.35, 0.0,  4.85,
-    // Quad 2: Soft angled volumetric beam sheet (z=-0.05 y=0.46 v=1, z=3.10 y=0.04 v=0)
-    -1.25, 0.46, -0.05,
-     1.25, 0.46, -0.05,
-    -1.85, 0.04,  3.10,
-     1.85, 0.04,  3.10,
-  ]);
-  const uvs = new Float32Array([
-    0, 1,  1, 1,  0, 0,  1, 0,
-    0, 1,  1, 1,  0, 0,  1, 0,
-  ]);
-  const colors = new Float32Array([
-    1.0, 1.0, 1.0,   1.0, 1.0, 1.0,   1.0, 1.0, 1.0,   1.0, 1.0, 1.0,
-    0.20, 0.20, 0.20, 0.20, 0.20, 0.20, 0.20, 0.20, 0.20, 0.20, 0.20, 0.20,
-  ]);
-  const indices = [
-    0, 2, 1,  1, 2, 3,
-    4, 6, 5,  5, 6, 7,
-  ];
+function createHeadlightBeamGeometry(singleQuad = false): THREE.BufferGeometry {
+  const positions = singleQuad
+    ? new Float32Array([
+        // Quad 1 only (mobile): ground light pool
+        -1.65, 0.0, -0.35,
+         1.65, 0.0, -0.35,
+        -2.35, 0.0,  4.85,
+         2.35, 0.0,  4.85,
+      ])
+    : new Float32Array([
+        // Quad 1: Ground pool (z=-0.35 near bumper v=1, z=4.85 far v=0)
+        -1.65, 0.0, -0.35,
+         1.65, 0.0, -0.35,
+        -2.35, 0.0,  4.85,
+         2.35, 0.0,  4.85,
+        // Quad 2: Soft angled volumetric beam sheet (z=-0.05 y=0.46 v=1, z=3.10 y=0.04 v=0)
+        -1.25, 0.46, -0.05,
+         1.25, 0.46, -0.05,
+        -1.85, 0.04,  3.10,
+         1.85, 0.04,  3.10,
+      ]);
+  const uvs = singleQuad
+    ? new Float32Array([0, 1, 1, 1, 0, 0, 1, 0])
+    : new Float32Array([
+        0, 1,  1, 1,  0, 0,  1, 0,
+        0, 1,  1, 1,  0, 0,  1, 0,
+      ]);
+  const colors = singleQuad
+    ? new Float32Array([1.0, 1.0, 1.0,  1.0, 1.0, 1.0,  1.0, 1.0, 1.0,  1.0, 1.0, 1.0])
+    : new Float32Array([
+        1.0, 1.0, 1.0,   1.0, 1.0, 1.0,   1.0, 1.0, 1.0,   1.0, 1.0, 1.0,
+        0.20, 0.20, 0.20, 0.20, 0.20, 0.20, 0.20, 0.20, 0.20, 0.20, 0.20, 0.20,
+      ]);
+  const indices = singleQuad ? [0, 2, 1, 1, 2, 3] : [0, 2, 1, 1, 2, 3, 4, 6, 5, 5, 6, 7];
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
@@ -346,7 +355,7 @@ export class TownTrafficRenderer {
     );
 
     // Batched ground headlight beam pools (additive soft cones ahead of each car nose)
-    const beamGeom = createHeadlightBeamGeometry();
+    const beamGeom = createHeadlightBeamGeometry(useMobileLods);
     const beamTex = createHeadlightBeamTexture();
     const beamMat = new THREE.MeshBasicMaterial({
       map: beamTex,
@@ -355,7 +364,7 @@ export class TownTrafficRenderer {
       opacity: 0,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
-      side: THREE.DoubleSide,
+      side: useMobileLods ? THREE.FrontSide : THREE.DoubleSide,
       toneMapped: false,
       polygonOffset: true,
       polygonOffsetFactor: -2,
@@ -366,6 +375,7 @@ export class TownTrafficRenderer {
     beamInst.receiveShadow = false;
     beamInst.frustumCulled = false;
     beamInst.visible = false;
+    beamInst.count = 0;
     beamInst.renderOrder = 2;
     inst.beamMat = beamMat;
     inst.beamInst = beamInst;
@@ -534,7 +544,7 @@ export class TownTrafficRenderer {
       const phaseOffset = (car.id * 0.6180339) % 1.0;
       vis.lightAttr.setXY(instIdx, lightX, phaseOffset);
 
-      if (this.beamInst) {
+      if (this.beamInst && this.beamInst.visible) {
         if (car.state === 'crashed') {
           this.beamInst.setMatrixAt(beamCursor, this.zeroMatrix);
           this.scratchBeamColor.setHex(0xffffff);
@@ -588,7 +598,7 @@ export class TownTrafficRenderer {
       entry.instMesh.instanceMatrix.needsUpdate = true;
       entry.lightAttr.needsUpdate = true;
     }
-    if (this.beamInst) {
+    if (this.beamInst && this.beamInst.visible) {
       this.beamInst.count = beamCursor;
       this.beamInst.instanceMatrix.needsUpdate = true;
       if (this.beamInst.instanceColor) {

@@ -514,6 +514,61 @@ export class SfxEngine {
     }
   }
 
+  playTutorialChime(): void {
+    if (this.muted || !this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const notes = [659.25, 880]; // E5 -> A5
+    for (let i = 0; i < notes.length; i++) {
+      const t0 = now + i * 0.055;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(notes[i], t0);
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(0.18, t0 + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.16);
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      if (this.reverbSendGain) gain.connect(this.reverbSendGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.17);
+    }
+  }
+
+  playTutorialFanfare(isFinal = false): void {
+    if (this.muted || !this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    // C5 -> E5 -> G5 (plus C6 harmonic shimmer on final completion)
+    const freqs = isFinal ? [523.25, 659.25, 783.99, 1046.5] : [523.25, 659.25, 783.99];
+    for (let i = 0; i < freqs.length; i++) {
+      const t0 = now + i * 0.085;
+      const hold = i === freqs.length - 1 ? (isFinal ? 0.52 : 0.34) : 0.22;
+      const osc = this.ctx.createOscillator();
+      const harm = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      harm.type = 'sine';
+      osc.frequency.setValueAtTime(freqs[i], t0);
+      harm.frequency.setValueAtTime(freqs[i] * 2, t0);
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(0.22, t0 + 0.018);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + hold);
+
+      const harmGain = this.ctx.createGain();
+      harmGain.gain.setValueAtTime(0.08, t0);
+
+      osc.connect(gain);
+      harm.connect(harmGain);
+      harmGain.connect(gain);
+      gain.connect(this.masterGain);
+      if (this.reverbSendGain) gain.connect(this.reverbSendGain);
+      osc.start(t0);
+      harm.start(t0);
+      osc.stop(t0 + hold + 0.02);
+      harm.stop(t0 + hold + 0.02);
+    }
+  }
+
   playAt(
     key: SfxKey,
     wx: number,

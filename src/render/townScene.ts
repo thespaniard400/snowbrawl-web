@@ -349,7 +349,8 @@ function extractRowSilhouetteStrips(
   frontAnchorZ: number,
   alongAxis: 'x' | 'z',
   outX: number,
-  outZ: number
+  outZ: number,
+  spacing = LIGHT_SPACING
 ): LightPoint3[][] {
   root.updateMatrixWorld(true);
 
@@ -477,13 +478,13 @@ function extractRowSilhouetteStrips(
   });
 
   const strips: LightPoint3[][] = [
-    ...resampleSilhouetteSegments(roofSmoothed, LIGHT_SPACING, 0.75, 0.55),
+    ...resampleSilhouetteSegments(roofSmoothed, spacing, 0.75, 0.55),
   ];
 
   const pushVerticalDropStrip = (x: number, yTop: number, yBottom: number, z: number): void => {
-    if (yTop - yBottom < LIGHT_SPACING * 1.5) return;
+    if (yTop - yBottom < spacing * 1.5) return;
     const pts: LightPoint3[] = [];
-    for (let y = yTop; y >= yBottom - 1e-4; y -= LIGHT_SPACING) {
+    for (let y = yTop; y >= yBottom - 1e-4; y -= spacing) {
       pts.push([x, y, z]);
     }
     if (pts.length >= 2) strips.push(pts);
@@ -539,7 +540,7 @@ function extractRowSilhouetteStrips(
       // Arena-facing angle from turret center toward origin (0, 0)
       const arenaAng = Math.atan2(-cz, -cx);
       const halfArc = Math.PI * 0.62;
-      const steps = Math.max(6, Math.round((2 * halfArc * radius) / LIGHT_SPACING));
+      const steps = Math.max(6, Math.round((2 * halfArc * radius) / spacing));
       const arcPts: LightPoint3[] = [];
       for (let i = 0; i <= steps; i++) {
         const ang = arenaAng - halfArc + (2 * halfArc * i) / steps;
@@ -555,7 +556,8 @@ function extractRowSilhouetteStrips(
 function createChristmasSilhouetteLights(
   strips: LightPoint3[][],
   wreathBulbPoints: FestiveBulbWorldSample[],
-  bank: TownMaterialBank
+  bank: TownMaterialBank,
+  useMobileLods = false
 ): THREE.Points {
   let totalPts = wreathBulbPoints.length;
   for (const s of strips) totalPts += s.length;
@@ -606,6 +608,7 @@ function createChristmasSilhouetteLights(
   geom.setAttribute('aPhase', new THREE.BufferAttribute(phases, 1));
 
   const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+  const maxPointPx = useMobileLods ? '11.0 * uPixelRatio' : '16.0 * uPixelRatio';
   const mat = new THREE.ShaderMaterial({
     name: 'mat_christmas_silhouette_lights',
     transparent: true,
@@ -641,7 +644,7 @@ function createChristmasSilhouetteLights(
         float dist = max(-mvPosition.z, 1.0);
         float baseSize = mix(0.0, 20.0, activeGlow);
         float px = (baseSize * uPixelRatio * (26.0 / dist)) * (0.94 + 0.10 * wave);
-        gl_PointSize = activeGlow > 0.001 ? clamp(px, 6.0 * uPixelRatio, 16.0 * uPixelRatio) : 0.0;
+        gl_PointSize = activeGlow > 0.001 ? clamp(px, 6.0 * uPixelRatio, ${maxPointPx}) : 0.0;
       }
     `,
     fragmentShader: `
@@ -674,6 +677,7 @@ function createChristmasSilhouetteLights(
 export interface TownBuildResult {
   group: THREE.Group;
   townSnowUniforms: SnowShaderUniforms;
+  christmasLights: THREE.Points;
 }
 
 async function loadGltfTex(
@@ -901,9 +905,18 @@ export async function buildTownScene(
           });
         }
       }
+      const silhouetteSpacing = useMobileLods ? 0.58 : LIGHT_SPACING;
       footprints.push(p.fp);
       return {
-        strips: extractRowSilhouetteStrips(root, p.frontAnchorX, p.frontAnchorZ, p.alongAxis, p.outX, p.outZ),
+        strips: extractRowSilhouetteStrips(
+          root,
+          p.frontAnchorX,
+          p.frontAnchorZ,
+          p.alongAxis,
+          p.outX,
+          p.outZ,
+          silhouetteSpacing
+        ),
         wreathBulbs,
       };
     })
@@ -1122,6 +1135,7 @@ export async function buildTownScene(
   }
 
   batcher.buildInto(group);
-  group.add(createChristmasSilhouetteLights(silhouetteStrips, wreathBulbPoints, bank));
-  return { group, townSnowUniforms };
+  const christmasLights = createChristmasSilhouetteLights(silhouetteStrips, wreathBulbPoints, bank, useMobileLods);
+  group.add(christmasLights);
+  return { group, townSnowUniforms, christmasLights };
 }
