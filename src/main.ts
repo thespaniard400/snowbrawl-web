@@ -1088,6 +1088,7 @@ async function main(): Promise<void> {
       gameHud.updatePadBadge(inputMgr.getConnectedGamepadCount(), inputMgr.getInputMode(), world.coopMode);
     }
 
+    sfx.updateEmergencySiren(isPausedOffline && !online.isConnected ? null : traffic.getActiveSirenAudioTarget(), camera);
     bank.christmasTimeUniform.value += dt;
     town.christmasLights.visible = bank.windowGlowUniform.value > 0.3;
     const curClock = wrapTodClock(tod.getClock());

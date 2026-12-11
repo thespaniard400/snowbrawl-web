@@ -38,6 +38,16 @@ interface BoulderRollNodes {
   reverbTap: GainNode | null;
 }
 
+interface EmergencySirenNodes {
+  osc: OscillatorNode;
+  subOsc: OscillatorNode;
+  subGain: GainNode;
+  filter: BiquadFilterNode;
+  gain: GainNode;
+  panner: StereoPannerNode;
+  reverbTap: GainNode | null;
+}
+
 /**
  * Web Audio SFX engine with non-repeating random variations, pitch jitter,
  * distance attenuation, low-pass air absorption, stereo panning, ambient traffic bed,
@@ -60,6 +70,7 @@ export class SfxEngine {
   private boulderNoiseBuffer: AudioBuffer | null = null;
   private boulderRollNodes: BoulderRollNodes | null = null;
   private boulderFullPlayed = false;
+  private emergencySirenNodes: EmergencySirenNodes | null = null;
 
   muted = false;
   masterVolume = 0.85;
@@ -223,6 +234,7 @@ export class SfxEngine {
     if (muted) {
       this.pendingPlays.length = 0;
       this.stopBoulderRoll(true);
+      this.stopEmergencySiren(true);
     } else if (this.ctx && this.ctx.state !== 'running') {
       this.unlock();
     }
@@ -511,6 +523,136 @@ export class SfxEngine {
     if (isFullSize && !this.boulderFullPlayed) {
       this.boulderFullPlayed = true;
       this.playBoulderFullClimax(now);
+    }
+  }
+
+  private stopEmergencySiren(fadeOut: boolean): void {
+    const nodes = this.emergencySirenNodes;
+    if (!nodes) return;
+    this.emergencySirenNodes = null;
+
+    const cleanup = (): void => {
+      try {
+        nodes.osc.disconnect();
+        nodes.subOsc.disconnect();
+        nodes.subGain.disconnect();
+        nodes.filter.disconnect();
+        nodes.gain.disconnect();
+        nodes.panner.disconnect();
+        nodes.reverbTap?.disconnect();
+      } catch {
+        // Ignore disconnect cleanup errors
+      }
+    };
+
+    const ctx = this.ctx;
+    if (!ctx || !fadeOut) {
+      try {
+        nodes.osc.stop();
+        nodes.subOsc.stop();
+      } catch {
+        // Ignore already-stopped oscillators
+      }
+      cleanup();
+      return;
+    }
+
+    const now = ctx.currentTime;
+    const currentGain = Math.max(0.0001, nodes.gain.gain.value);
+    nodes.gain.gain.cancelScheduledValues(now);
+    nodes.gain.gain.setValueAtTime(currentGain, now);
+    nodes.gain.gain.linearRampToValueAtTime(0, now + 0.06);
+
+    nodes.osc.onended = cleanup;
+    try {
+      nodes.osc.stop(now + 0.07);
+      nodes.subOsc.stop(now + 0.07);
+    } catch {
+      cleanup();
+    }
+  }
+
+  updateEmergencySiren(target: { kind: 'police' | 'firetruck'; x: number; y: number; z: number } | null, camera: THREE.Camera): void {
+    if (!target || this.muted) {
+      this.stopEmergencySiren(true);
+      return;
+    }
+    if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') {
+      this.stopEmergencySiren(false);
+      return;
+    }
+
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    if (!this.emergencySirenNodes) {
+      const osc = ctx.createOscillator();
+      osc.type = 'sawtooth';
+
+      const subOsc = ctx.createOscillator();
+      subOsc.type = 'triangle';
+
+      const subGain = ctx.createGain();
+      subGain.gain.setValueAtTime(0.35, now);
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, now);
+
+      const panner = ctx.createStereoPanner();
+
+      osc.connect(filter);
+      subOsc.connect(subGain);
+      subGain.connect(filter);
+      filter.connect(gain);
+      gain.connect(panner);
+      panner.connect(this.masterGain);
+
+      let reverbTap: GainNode | null = null;
+      if (this.reverbSendGain) {
+        reverbTap = ctx.createGain();
+        reverbTap.gain.setValueAtTime(0.22, now);
+        panner.connect(reverbTap);
+        reverbTap.connect(this.reverbSendGain);
+      }
+
+      osc.start(now);
+      subOsc.start(now);
+
+      this.emergencySirenNodes = {
+        osc,
+        subOsc,
+        subGain,
+        filter,
+        gain,
+        panner,
+        reverbTap,
+      };
+    }
+
+    const nodes = this.emergencySirenNodes;
+    const rate = target.kind === 'firetruck' ? 0.42 : 1.35;
+    const lfo = 0.5 - 0.5 * Math.cos(now * Math.PI * 2 * rate);
+    const freq = target.kind === 'firetruck' ? 380 + lfo * 460 : 640 + lfo * 680;
+    const centerFreq = target.kind === 'firetruck' ? 720 : 1150;
+    const filterQ = target.kind === 'firetruck' ? 1.8 : 2.2;
+
+    nodes.osc.frequency.setTargetAtTime(freq, now, 0.025);
+    nodes.subOsc.frequency.setTargetAtTime(freq * 0.5, now, 0.025);
+    nodes.filter.frequency.setTargetAtTime(centerFreq, now, 0.04);
+    nodes.filter.Q.setTargetAtTime(filterQ, now, 0.04);
+
+    this.toSound.set(target.x, target.y, target.z).sub(camera.position);
+    const dist = this.toSound.length();
+    const atten = Math.max(0.08, 1 - Math.max(0, dist - 18) / 55);
+    nodes.gain.gain.setTargetAtTime(0.13 * atten, now, 0.05);
+
+    if (dist > 1e-3) {
+      this.camRight.setFromMatrixColumn(camera.matrixWorld, 0).normalize();
+      const pan = Math.max(-0.85, Math.min(0.85, this.camRight.dot(this.toSound.divideScalar(dist))));
+      nodes.panner.pan.setTargetAtTime(pan, now, 0.05);
     }
   }
 

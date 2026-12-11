@@ -258,3 +258,14 @@ Tracked issues for `thespaniard400/snowbrawl-web`.
   - `src/render/timeOfDay.ts`
 - **Details:**
   - Whip a quick transition screen over the viewport between rounds to mask the day-cycle transition cleanly.
+
+---
+
+## 24. Soften building and cast shadows
+- **Status:** `OPEN` *(pending GitHub sync)*
+- **Affected files:**
+  - `src/render/timeOfDay.ts`
+  - `src/main.ts`
+- **Details:**
+  - Building shadows and other directional cast shadows are currently too sharp.
+  - Soften shadow edges/penumbras (e.g., `PCFShadowMap` radius tuning, `VSMShadowMap` blur samples, or softer directional shadow filtering) while keeping mobile performance at 60 fps.

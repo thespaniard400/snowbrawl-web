@@ -137,7 +137,8 @@ function applyPaintedRoadOverlay(
   paintedTex: THREE.Texture,
   snowFloor: number
 ): void {
-  mat.customProgramCacheKey = () => 'road_painted_snow_v1';
+  mat.defines = { ...(mat.defines ?? {}), USE_UV1: '' };
+  mat.customProgramCacheKey = () => 'road_painted_atlas_v2';
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uRoadPaintedMap = { value: paintedTex };
     shader.uniforms.uRoadSnowFloor = { value: snowFloor };
@@ -146,11 +147,13 @@ function applyPaintedRoadOverlay(
       .replace(
         '#include <common>',
         `#include <common>
+varying vec2 vRoadAtlasUv;
 varying vec2 vRoadWorldXZ;`
       )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
+vRoadAtlasUv = uv1;
 vec4 roadWp = modelMatrix * vec4( transformed, 1.0 );
 vRoadWorldXZ = roadWp.xz;`
       );
@@ -161,14 +164,20 @@ vRoadWorldXZ = roadWp.xz;`
         `#include <common>
 uniform sampler2D uRoadPaintedMap;
 uniform float uRoadSnowFloor;
+varying vec2 vRoadAtlasUv;
 varying vec2 vRoadWorldXZ;`
       )
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-vec2 roadPaintedUv = (vec2(40.0) - vRoadWorldXZ) / 80.0;
-float roadInBounds = smoothstep(40.0, 38.0, max(abs(vRoadWorldXZ.x), abs(vRoadWorldXZ.y)));
-vec3 paintedRoadCol = texture2D(uRoadPaintedMap, clamp(roadPaintedUv, 0.0, 1.0)).rgb;
+float roadAx = abs(vRoadWorldXZ.x);
+float roadWz = vRoadWorldXZ.y;
+float roadAz = abs(roadWz);
+float roadInSouth = step(-23.41, roadWz) * step(roadWz, -12.19) * smoothstep(32.0, 30.0, roadAx);
+float roadInNorth = step(12.19, roadWz) * step(roadWz, 23.41) * smoothstep(36.0, 34.0, roadAx);
+float roadInNS = step(12.19, roadAx) * step(roadAx, 23.41) * smoothstep(36.0, 34.0, roadAz);
+float roadInBounds = clamp(max(max(roadInSouth, roadInNorth), roadInNS), 0.0, 1.0);
+vec3 paintedRoadCol = texture2D(uRoadPaintedMap, vRoadAtlasUv).rgb;
 diffuseColor.rgb = mix(diffuseColor.rgb, paintedRoadCol, roadInBounds);
 float roadSnowMask = roadInBounds * smoothstep(uRoadSnowFloor, uRoadSnowFloor + 0.25, dot(paintedRoadCol, vec3(0.2126, 0.7152, 0.0722)));`
       )
@@ -230,7 +239,7 @@ export async function loadTownMaterials(): Promise<TownMaterialBank> {
   const roadSurfs = ['ROAD_STRAIGHT', 'ROAD_INTERSECTION', 'PAVERS', 'CURB'] as const;
   const paintedRoadTexPromise = loadTex(
     loader,
-    './assets/roads/tex/roads_snow_painted_80m.webp',
+    './assets/roads/tex/roads_snow_atlas_4k.webp',
     true,
     false
   );
@@ -253,6 +262,7 @@ export async function loadTownMaterials(): Promise<TownMaterialBank> {
     paintedRoadTexPromise,
   ]);
   const paintedRoadTex = await paintedRoadTexPromise;
+  paintedRoadTex.anisotropy = 16;
   for (const surf of roadSurfs) {
     const snowFloor = surf === 'ROAD_STRAIGHT' || surf === 'ROAD_INTERSECTION' ? 0.2 : 0.42;
     applyPaintedRoadOverlay(roadMaterials[surf], paintedRoadTex, snowFloor);

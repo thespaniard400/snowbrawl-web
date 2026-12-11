@@ -87,6 +87,7 @@ export interface CarSim {
   blockedByCrash: boolean;
   crashQueueHornCooldown: number;
   sirenActive: boolean;
+  sirenTimer: number;
 }
 
 /**
@@ -114,7 +115,6 @@ export class TownTrafficSim implements TownInteractionTarget {
   private lastHornAt = -10;
   private passGap = 4.5;
   private nextSirenAt = 12.0;
-  private activeSirenLeft = 0;
   private readonly passRng = new SeededRng(404);
 
   constructor(seed = 101) {
@@ -210,10 +210,63 @@ export class TownTrafficSim implements TownInteractionTarget {
           blockedByCrash: false,
           crashQueueHornCooldown: 0,
           sirenActive: false,
+          sirenTimer: 0,
         });
         void lane;
       }
     }
+  }
+
+  static isEmergencyModel(modelName: string): boolean {
+    return modelName === 'car_police' || modelName === 'car_firetruck';
+  }
+
+  isCarOnScreen(car: CarSim): boolean {
+    const pos = this.getCarWorldPos(car);
+    return Math.abs(pos.x) <= 28 && pos.z >= -21 && pos.z <= 25;
+  }
+
+  private activateSiren(car: CarSim, durationSec = 15.0): void {
+    if (!TownTrafficSim.isEmergencyModel(car.modelName)) return;
+    car.sirenTimer = Math.max(car.sirenTimer, durationSec);
+    car.sirenActive = true;
+  }
+
+  private onCarStruck(hitCar: CarSim): void {
+    if (TownTrafficSim.isEmergencyModel(hitCar.modelName)) {
+      this.activateSiren(hitCar, 15.0);
+    }
+    if (!this.isCarOnScreen(hitCar)) return;
+    for (const other of this.cars) {
+      if (other !== hitCar && TownTrafficSim.isEmergencyModel(other.modelName) && this.isCarOnScreen(other)) {
+        this.activateSiren(other, 15.0);
+      }
+    }
+  }
+
+  getActiveSirenAudioTarget(): { kind: 'police' | 'firetruck'; x: number; y: number; z: number } | null {
+    let bestOnScreen: { kind: 'police' | 'firetruck'; x: number; y: number; z: number; distSq: number } | null = null;
+    let bestNearby: { kind: 'police' | 'firetruck'; x: number; y: number; z: number; distSq: number } | null = null;
+    const maxDistSq = 44 * 44;
+
+    for (const car of this.cars) {
+      if (!car.sirenActive) continue;
+      const pos = this.getCarWorldPos(car);
+      const distSq = pos.x * pos.x + pos.z * pos.z;
+      const kind = car.modelName === 'car_firetruck' ? 'firetruck' : 'police';
+      if (this.isCarOnScreen(car)) {
+        if (!bestOnScreen || distSq < bestOnScreen.distSq) {
+          bestOnScreen = { kind, x: pos.x, y: pos.y + 1.4, z: pos.z, distSq };
+        }
+      } else if (distSq <= maxDistSq) {
+        if (!bestNearby || distSq < bestNearby.distSq) {
+          bestNearby = { kind, x: pos.x, y: pos.y + 1.4, z: pos.z, distSq };
+        }
+      }
+    }
+
+    const picked = bestOnScreen ?? bestNearby;
+    return picked ? { kind: picked.kind, x: picked.x, y: picked.y, z: picked.z } : null;
   }
 
   getSignal(isEW: boolean): SignalAspect {
@@ -318,25 +371,27 @@ export class TownTrafficSim implements TownInteractionTarget {
     const cdt = Math.min(dt, 0.05);
     this.clockSec += cdt;
 
-    if (this.activeSirenLeft > 0) {
-      this.activeSirenLeft -= cdt;
-      const sirenAlive = this.cars.some((c) => c.sirenActive && c.state !== 'crashed');
-      if (this.activeSirenLeft <= 0 || !sirenAlive) {
-        for (const c of this.cars) c.sirenActive = false;
-        this.activeSirenLeft = 0;
+    let anySirenActive = false;
+    for (const car of this.cars) {
+      if (car.sirenTimer > 0) {
+        car.sirenTimer = Math.max(0, car.sirenTimer - cdt);
+        car.sirenActive = car.sirenTimer > 0;
+        if (car.sirenActive) anySirenActive = true;
+      } else {
+        car.sirenActive = false;
       }
-    } else if (this.clockSec >= this.nextSirenAt) {
+    }
+    if (!anySirenActive && this.clockSec >= this.nextSirenAt) {
       const candidates = this.cars.filter(
         (c) =>
-          (c.modelName === 'car_police' || c.modelName === 'car_firetruck') &&
+          TownTrafficSim.isEmergencyModel(c.modelName) &&
           c.state === 'drive' &&
           c.s >= -46 &&
           c.s <= 10
       );
       if (candidates.length > 0) {
         const picked = candidates[Math.floor(this.passRng.next() * candidates.length)];
-        picked.sirenActive = true;
-        this.activeSirenLeft = 16.0;
+        this.activateSiren(picked, 16.0);
         this.nextSirenAt = this.clockSec + this.passRng.uniform(35, 55);
       }
     }
@@ -554,6 +609,8 @@ export class TownTrafficSim implements TownInteractionTarget {
       car.s += car.v * cdt;
       if (car.s > this.laneHalfLength) {
         car.s -= span;
+        car.sirenTimer = 0;
+        car.sirenActive = false;
       }
 
       if (aheadIsCrashQueue && car.v < 0.8) {
@@ -600,7 +657,6 @@ export class TownTrafficSim implements TownInteractionTarget {
     car.crashHornPending = false;
     car.blockedByCrash = false;
     car.crashQueueHornCooldown = 0;
-    car.sirenActive = false;
     car.swerveSign = this.lanes[car.laneIdx].curbSign;
     car.v = Math.max(car.v + 3.2, 8.5);
     emit({ type: 'car_skid', x: pos.x, y: pos.y + 0.5, z: pos.z });
@@ -631,6 +687,7 @@ export class TownTrafficSim implements TownInteractionTarget {
           s.alive = false;
           car.hits++;
           car.wobble = 0.14;
+          this.onCarStruck(car);
           emit({ type: 'car_hit', x: s.x, y: s.y, z: s.z });
           emit({
             type: 'burst',
@@ -670,6 +727,7 @@ export class TownTrafficSim implements TownInteractionTarget {
           b.alive = false;
           car.hits = this.hitsToCrash;
           this.startSwerve(car, pos, emit);
+          this.onCarStruck(car);
           emit({
             type: 'burst',
             x: b.x,

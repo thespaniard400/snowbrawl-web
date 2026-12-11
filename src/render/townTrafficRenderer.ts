@@ -455,7 +455,7 @@ export class TownTrafficRenderer {
     this.uniforms.uTime.value += dt;
     this.uniforms.uHeadlightGlow.value = clampedGlow;
     this.uniforms.uTaillightIdle.value = Math.max(0.08, clampedNight * 0.85 + clampedGlow * 0.25);
-    this.uniforms.uSirenGlow.value = Math.max(0.55, clampedNight * 0.65 + 0.55);
+    this.uniforms.uSirenGlow.value = Math.max(0.85, clampedNight * 0.55 + 0.85);
 
     if (this.beamMat && this.beamInst) {
       const beamAlpha =

@@ -109,7 +109,7 @@ export const DEFAULT_KEYS: TodKey[] = [
     sunAzimDeg: 12,
     sunTargetX: 0,
     sunTargetZ: 0,
-    sunColor: new THREE.Color('#f0ecd1'),
+    sunColor: new THREE.Color('#d1ddef'),
     sunIntensity: 4.55,
     skyColor: new THREE.Color('#dae8ff'),
     groundColor: new THREE.Color('#b3c2dd'),
