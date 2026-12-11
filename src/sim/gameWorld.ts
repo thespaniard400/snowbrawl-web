@@ -392,6 +392,10 @@ export class GameWorld {
 
     if (this.mode === 'tutorial') {
       this.tutorial.step(clampedDt, this.field, this.fighters, this.snowballs, this.boulders, emit);
+      if (this.tutorial.completed) {
+        this.startMode('menu', true);
+        return;
+      }
       for (let i = this.snowballs.length - 1; i >= 0; i--) {
         if (!this.snowballs[i].alive) this.snowballs.splice(i, 1);
       }

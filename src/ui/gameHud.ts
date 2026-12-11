@@ -17,8 +17,6 @@ export interface GameHudCallbacks {
   onResetCam: () => void;
   onToggleMute: () => void;
   onOpenSettings: () => void;
-  onSkipTutorialStep?: () => void;
-  onStartStory?: () => void;
 }
 
 const TOD_NAMES = ['DAY', 'EVENING', 'NIGHT'] as const;
@@ -61,8 +59,6 @@ export class GameHud {
 
   private readonly menuBarEl: HTMLElement;
   private readonly menuPromptEl: HTMLElement;
-  private readonly tutorialBarEl: HTMLElement;
-  private readonly tutorialStepEl: HTMLElement;
   private readonly cb: GameHudCallbacks;
 
   private readonly p1Els: PlayerCardEls;
@@ -79,7 +75,6 @@ export class GameHud {
   private lastPadBadgeText = '';
   private lastRoundText = '';
   private lastClockText = '';
-  private lastTutorialStepText = '';
 
   constructor(hudRoot: HTMLElement, cb: GameHudCallbacks) {
     this.cb = cb;
@@ -165,24 +160,6 @@ export class GameHud {
     `;
     hudRoot.appendChild(this.menuBarEl);
 
-    // Compact top-center How To Play tutorial pill
-    this.tutorialBarEl = document.createElement('div');
-    this.tutorialBarEl.id = 'tutorial-bar';
-    this.tutorialBarEl.style.cssText =
-      'position:absolute;top:14px;left:50%;transform:translateX(-50%);display:none;align-items:center;gap:10px;pointer-events:auto;background:rgba(13,19,32,0.84);backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,0.16);border-radius:12px;padding:7px 14px;box-shadow:0 8px 24px rgba(0,0,0,0.4);';
-    for (const ev of ['mousedown', 'mouseup', 'pointerdown']) {
-      this.tutorialBarEl.addEventListener(ev, (e) => e.stopPropagation());
-    }
-    this.tutorialBarEl.innerHTML = `
-      <span class="sb-round" id="tut-step-label">HOW TO PLAY · STEP 1 / 5</span>
-      <button class="hud-btn" id="btn-tut-skip">Skip</button>
-      <button class="hud-btn" id="btn-tut-menu">Menu</button>
-    `;
-    hudRoot.appendChild(this.tutorialBarEl);
-    this.tutorialStepEl = this.tutorialBarEl.querySelector('#tut-step-label')!;
-    this.tutorialBarEl.querySelector('#btn-tut-skip')?.addEventListener('click', () => this.cb.onSkipTutorialStep?.());
-    this.tutorialBarEl.querySelector('#btn-tut-menu')?.addEventListener('click', () => this.cb.onReturnToMenu());
-
     // Bottom player cards
     this.cardsWrap = document.createElement('div');
     this.cardsWrap.id = 'player-hud';
@@ -236,13 +213,7 @@ export class GameHud {
     this.topPanel.querySelector('#btn-settings')?.addEventListener('click', cb.onOpenSettings);
 
     this.btnNextRound.addEventListener('click', cb.onNextRound);
-    this.btnPlayAgain.addEventListener('click', () => {
-      if (this.btnPlayAgain.dataset.mode === 'tutorial_story' && this.cb.onStartStory) {
-        this.cb.onStartStory();
-      } else {
-        this.cb.onResetSnow();
-      }
-    });
+    this.btnPlayAgain.addEventListener('click', () => this.cb.onResetSnow());
     this.btnBannerMenu.addEventListener('click', cb.onReturnToMenu);
 
     this.setToolMode('play');
@@ -327,18 +298,8 @@ export class GameHud {
 
   syncWorld(world: GameWorld, todClock: number, isTouch = false): void {
     const isMatch = world.mode === 'story' || world.mode === 'versus';
-    const isTutorial = world.mode === 'tutorial';
     this.scoreboardEl.style.display = isMatch ? 'flex' : 'none';
     this.menuBarEl.style.display = world.mode === 'menu' ? 'flex' : 'none';
-    this.tutorialBarEl.style.display = isTutorial ? 'flex' : 'none';
-
-    if (isTutorial) {
-      const stepTxt = `HOW TO PLAY · STEP ${world.tutorial.stageIndex + 1} / ${world.tutorial.stageCount}`;
-      if (stepTxt !== this.lastTutorialStepText) {
-        this.lastTutorialStepText = stepTxt;
-        this.tutorialStepEl.textContent = stepTxt;
-      }
-    }
 
     if (world.mode === 'menu') {
       const hov = world.menu.hoveredId;
@@ -390,15 +351,7 @@ export class GameHud {
       }
     }
 
-    if (isTutorial && world.tutorial.completed) {
-      this.bannerEl.style.display = 'flex';
-      this.bannerTitleEl.textContent = 'HOW TO PLAY COMPLETE!';
-      this.bannerSubEl.textContent = "You've mastered moving, packing, throwing, lobbing, building forts, and boulders.";
-      this.btnNextRound.style.display = 'none';
-      this.btnPlayAgain.style.display = 'inline-block';
-      this.btnPlayAgain.textContent = 'Play Story';
-      this.btnPlayAgain.dataset.mode = 'tutorial_story';
-    } else if (world.matchPhase === 'round_over') {
+    if (world.matchPhase === 'round_over') {
       this.bannerEl.style.display = 'flex';
       const wTxt = world.lastRoundWinner === 0 ? 'RED TEAM WINS' : world.lastRoundWinner === 1 ? 'BLUE TEAM WINS' : 'ROUND DRAW';
       this.bannerTitleEl.textContent = `${wTxt} ROUND ${world.round}!`;
@@ -407,7 +360,6 @@ export class GameHud {
       this.btnNextRound.style.display = 'inline-block';
       this.btnPlayAgain.style.display = 'none';
       this.btnPlayAgain.textContent = 'Play Again';
-      delete this.btnPlayAgain.dataset.mode;
     } else if (world.matchPhase === 'match_over') {
       this.bannerEl.style.display = 'flex';
       const champ =
@@ -417,7 +369,6 @@ export class GameHud {
       this.btnNextRound.style.display = 'none';
       this.btnPlayAgain.style.display = 'inline-block';
       this.btnPlayAgain.textContent = 'Play Again';
-      delete this.btnPlayAgain.dataset.mode;
     } else {
       this.bannerEl.style.display = 'none';
     }
@@ -467,7 +418,6 @@ export class GameHud {
     const inMatch = !inLobby;
     this.scoreboardEl.style.display = inMatch ? 'flex' : 'none';
     this.menuBarEl.style.display = inLobby ? 'flex' : 'none';
-    this.tutorialBarEl.style.display = 'none';
 
     if (inLobby) {
       const actionHint = isTouch ? 'tap <b>THROW</b>' : 'press <b>THROW (Left Click / RT)</b>';

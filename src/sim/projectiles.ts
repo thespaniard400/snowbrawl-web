@@ -125,15 +125,18 @@ export class SnowballSim {
   }
 }
 
+export const FULL_BOULDER_RADIUS = 0.62;
+
 /**
  * Launched rolled boulder (port of ASnowBoulder):
- * Bulldozes walls up to 4.5x its own volume, swallows large victims into its spinning snow mass,
- * and bursts against fences, buildings, or oversized mounds.
+ * Bulldozes walls up to 4.5x its own volume (or plows endlessly once full-sized),
+ * swallows large victims into its spinning snow mass, and bursts against fences or buildings.
  */
 export class BoulderSim {
   readonly id: number;
   readonly ownerId: string;
   readonly team: number;
+  readonly isFullBoulder: boolean;
 
   x: number;
   y: number;
@@ -151,7 +154,7 @@ export class BoulderSim {
   readonly plowCapacity = 4.5;
   readonly pileProbeLength = 2.4;
   readonly contactHeight = 0.15;
-  readonly captureMinRadius = 0.62;
+  readonly captureMinRadius = FULL_BOULDER_RADIUS;
   readonly captureFitRadius = 0.66;
   readonly townHalfExtent = 28.0;
 
@@ -173,11 +176,12 @@ export class BoulderSim {
     this.dirX = dirX / len;
     this.dirZ = dirZ / len;
     this.radius = radius;
+    this.isFullBoulder = radius >= FULL_BOULDER_RADIUS;
     this.x = x;
     this.y = y;
     this.z = z;
     this.bottomY = y - radius;
-    this.plowBudget = this.plowCapacity * (4 / 3) * Math.PI * radius ** 3;
+    this.plowBudget = this.isFullBoulder ? Number.POSITIVE_INFINITY : this.plowCapacity * (4 / 3) * Math.PI * radius ** 3;
   }
 
   static captiveLocalDir(slotRad: number): [number, number, number] {
@@ -241,7 +245,7 @@ export class BoulderSim {
       }
 
       field.applyBrush(aheadX, aheadZ, this.radius * 1.45, -this.bulldozeStep, floorLocal, floorLocal);
-      if (before > floorLocal + 0.3) {
+      if (!this.isFullBoulder && before > floorLocal + 0.3) {
         this.speed *= 0.97;
       }
     }
@@ -284,13 +288,9 @@ export class BoulderSim {
       return;
     }
 
-    // 5) Out of steam or town bounds -> crumble
-    if (
-      this.travelled >= this.maxTravel ||
-      this.speed < 2.5 ||
-      Math.abs(this.x) > this.townHalfExtent ||
-      Math.abs(this.z) > this.townHalfExtent
-    ) {
+    // 5) Out of steam (partial boulders) or town bounds -> crumble
+    const outOfSteam = !this.isFullBoulder && (this.travelled >= this.maxTravel || this.speed < 2.5);
+    if (outOfSteam || Math.abs(this.x) > this.townHalfExtent || Math.abs(this.z) > this.townHalfExtent) {
       this.crumble(field, fighters, emit);
     }
   }

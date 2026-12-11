@@ -430,7 +430,7 @@ export class TutorialSim {
           p1.y = field.sampleHeightBilinear(p1.x, p1.z);
           cpu.y = field.sampleHeightBilinear(cpu.x, cpu.z);
           this.wallResetSeq++;
-          this.statusHint = 'ROLL BIGGER TO BREAK ALL 3 WALLS!';
+          this.statusHint = 'ROLL BIGGER TO SMASH!';
         }
       } else {
         this.boulderResetTimer = 0;

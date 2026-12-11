@@ -3,6 +3,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { ARENA_CAM, TOWN } from './sim/coords';
 import { GameMode, GameWorld } from './sim/gameWorld';
 import { normalizeRoomCode, PUBLIC_ROOM } from './sim/netProtocol';
+import { FULL_BOULDER_RADIUS } from './sim/projectiles';
 import { SnowFieldSim } from './sim/snowField';
 import { SnowMenuWordId } from './sim/snowMenu';
 import { TownCrowdSim } from './sim/townCrowd';
@@ -493,24 +494,6 @@ async function main(): Promise<void> {
     onResetCam: () => mayaCam.resetToArenaCam(),
     onToggleMute: toggleMute,
     onOpenSettings: () => settingsModal.setOpen(true),
-    onSkipTutorialStep: () => {
-      if (online.isConnected || world.mode !== 'tutorial') return;
-      world.tutorial.skipStage(sim, world.fighters, world.snowballs, world.boulders);
-      snowMesh.decals.clear();
-      snowMesh.sync();
-      syncKidRigs();
-    },
-    onStartStory: () => {
-      if (online.isConnected) return;
-      manualTodOverride = false;
-      world.startMode('story', true);
-      lastAutoTod = 0;
-      tod.setClock(0);
-      lightingPanel.syncFromModel();
-      snowMesh.decals.clear();
-      snowMesh.sync();
-      syncKidRigs();
-    },
   });
   gameHud.setToolMode(currentToolMode);
   gameHud.setCoop(initialCoop);
@@ -976,7 +959,7 @@ async function main(): Promise<void> {
         const rollNorm = localFighter.rolling
           ? Math.max(0, Math.min(1, (localFighter.rollRadius - localFighter.minRollRadius) / (localFighter.maxRollRadius - localFighter.minRollRadius)))
           : 0;
-        const isFullBoulder = Boolean(localFighter.rolling && localFighter.rollRadius >= 0.62);
+        const isFullBoulder = Boolean(localFighter.rolling && localFighter.rollRadius >= FULL_BOULDER_RADIUS);
         sfx.updateBoulderRoll(Boolean(localFighter.rolling && !localFighter.knockedOut), rollNorm, isFullBoulder);
         inputMgr.setTouchContext({
           inMenu: inLobby,
@@ -1084,7 +1067,7 @@ async function main(): Promise<void> {
         const rollNorm = p1.rolling
           ? Math.max(0, Math.min(1, (p1.rollRadius - p1.minRollRadius) / (p1.maxRollRadius - p1.minRollRadius)))
           : 0;
-        const isFullBoulder = Boolean(p1.rolling && p1.rollRadius >= 0.62);
+        const isFullBoulder = Boolean(p1.rolling && p1.rollRadius >= FULL_BOULDER_RADIUS);
         sfx.updateBoulderRoll(Boolean(p1.rolling && !p1.knockedOut), rollNorm, isFullBoulder);
       } else {
         sfx.updateBoulderRoll(false, 0, false);
