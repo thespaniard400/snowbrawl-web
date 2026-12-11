@@ -7,6 +7,7 @@ export interface PersistedSettings {
   muted: boolean;
   quality: GraphicsQuality;
   snowfall: boolean;
+  aimRelativeMove: boolean;
 }
 
 const STORAGE_KEY = 'snowbrawl_settings_v1';
@@ -17,6 +18,7 @@ export const DEFAULT_SETTINGS: PersistedSettings = {
   muted: false,
   quality: 'high',
   snowfall: true,
+  aimRelativeMove: false,
 };
 
 function defaultQualityForDevice(): GraphicsQuality {
@@ -52,9 +54,11 @@ export function loadSettings(): PersistedSettings {
       muted: typeof parsed.muted === 'boolean' ? parsed.muted : DEFAULT_SETTINGS.muted,
       quality: q,
       snowfall: typeof parsed.snowfall === 'boolean' ? parsed.snowfall : DEFAULT_SETTINGS.snowfall,
+      aimRelativeMove:
+        typeof parsed.aimRelativeMove === 'boolean' ? parsed.aimRelativeMove : DEFAULT_SETTINGS.aimRelativeMove,
     };
   } catch {
-    return { ...DEFAULT_SETTINGS };
+    return { ...DEFAULT_SETTINGS, quality: fallbackQuality };
   }
 }
 
@@ -76,6 +80,7 @@ export interface SettingsModalCallbacks {
   onToggleMute: () => void;
   onQualityChange: (q: GraphicsQuality) => void;
   onSnowfallChange: (enabled: boolean) => void;
+  onAimRelativeMoveChange?: (enabled: boolean) => void;
   onToggleLightingPanel: () => void;
   onToggleHud: () => void;
 }
@@ -92,6 +97,7 @@ export class SettingsModal {
   private readonly muteBtn: HTMLButtonElement;
   private readonly qualityBtns: Record<GraphicsQuality, HTMLButtonElement>;
   private readonly snowToggleBtn: HTMLButtonElement;
+  private readonly aimMoveBtn: HTMLButtonElement;
 
   constructor(parent: HTMLElement, initial: PersistedSettings, cb: SettingsModalCallbacks) {
     this.cb = cb;
@@ -138,7 +144,7 @@ export class SettingsModal {
           </div>
 
           <div class="settings-section">
-            <div class="settings-sec-title">Graphics &amp; Tools</div>
+            <div class="settings-sec-title">Graphics &amp; Controls</div>
             <div class="settings-row"><span>Quality Preset</span></div>
             <div class="hud-row" style="margin:4px 0 10px">
               <button class="hud-btn" id="sm-q-high">High</button>
@@ -149,6 +155,10 @@ export class SettingsModal {
               <span>Falling Snow</span>
               <button class="hud-btn" id="sm-snow">On</button>
             </div>
+            <div class="settings-row" style="margin-top:8px">
+              <span>Movement Direction</span>
+              <button class="hud-btn" id="sm-aim-move">Camera-Locked (Default)</button>
+            </div>
             <div class="hud-row" style="margin-top:10px">
               <button class="hud-btn" id="sm-sun">Sun Panel (L)</button>
               <button class="hud-btn" id="sm-hud">Toggle HUD (H)</button>
@@ -157,8 +167,8 @@ export class SettingsModal {
         </div>
 
         <div class="settings-controls">
-          <div><b>Desktop:</b> WASD + Mouse · <b>Space</b> Jump · <b>LMB</b> Heater / Hold lob · <b>RMB+LMB</b> Boulder · <b>Q/E</b> Pack/Wall</div>
-          <div><b>Phone &amp; iPad:</b> Left stick move · Tap or drag <b>THROW</b> to aim &amp; lob · <b>ROLL</b> + <b>LAUNCH</b> boulder · <b>PACK / WALL / JUMP</b></div>
+          <div><b>Desktop:</b> WASD + Mouse · <b>Space</b> Jump · <b>LMB</b> Heater / Hold lob · <b>Hold RMB</b> Roll &amp; release to launch · <b>Q/E</b> Pack/Wall</div>
+          <div><b>Phone &amp; iPad:</b> Left stick move · Tap or drag <b>THROW</b> to aim &amp; lob · Hold <b>ROLL</b> &amp; release to launch boulder · <b>PACK / WALL / JUMP</b></div>
         </div>
       </div>
     `;
@@ -175,6 +185,7 @@ export class SettingsModal {
       low: this.root.querySelector('#sm-q-low')!,
     };
     this.snowToggleBtn = this.root.querySelector('#sm-snow')!;
+    this.aimMoveBtn = this.root.querySelector('#sm-aim-move')!;
 
     this.root.addEventListener('click', (e) => {
       if (e.target === this.root) {
@@ -220,6 +231,10 @@ export class SettingsModal {
       const next = !this.snowToggleBtn.classList.contains('active');
       this.cb.onSnowfallChange(next);
     });
+    this.aimMoveBtn.addEventListener('click', () => {
+      const next = !this.aimMoveBtn.classList.contains('active');
+      this.cb.onAimRelativeMoveChange?.(next);
+    });
     this.root.querySelector('#sm-sun')?.addEventListener('click', () => this.cb.onToggleLightingPanel());
     this.root.querySelector('#sm-hud')?.addEventListener('click', () => this.cb.onToggleHud());
 
@@ -254,5 +269,8 @@ export class SettingsModal {
 
     this.snowToggleBtn.textContent = state.snowfall ? 'On' : 'Off';
     this.snowToggleBtn.classList.toggle('active', state.snowfall);
+
+    this.aimMoveBtn.textContent = state.aimRelativeMove ? 'Aim-Relative (Forward = Aim)' : 'Camera-Locked (Default)';
+    this.aimMoveBtn.classList.toggle('active', state.aimRelativeMove);
   }
 }

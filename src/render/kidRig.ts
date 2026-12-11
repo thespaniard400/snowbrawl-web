@@ -21,6 +21,35 @@ const TEAM_COLORS: Record<number, THREE.Color> = {
 };
 const WHITE = new THREE.Color(1, 1, 1);
 
+const AMMO_PIP_GEOM = new THREE.SphereGeometry(0.1, 10, 8);
+const AMMO_PIP_OUTLINE_GEOM = new THREE.SphereGeometry(0.128, 10, 8);
+const AMMO_OUTLINE_MAT = new THREE.MeshBasicMaterial({
+  color: 0x1e293b,
+  side: THREE.BackSide,
+  toneMapped: false,
+});
+const AMMO_EMPTY_OUTLINE_MAT = new THREE.MeshBasicMaterial({
+  color: 0x1e293b,
+  transparent: true,
+  opacity: 0.68,
+  depthWrite: false,
+  side: THREE.BackSide,
+  toneMapped: false,
+});
+const AMMO_FILLED_MAT = new THREE.MeshStandardMaterial({
+  color: 0xffffff,
+  emissive: 0xdbeafe,
+  emissiveIntensity: 0.4,
+  roughness: 0.42,
+  metalness: 0.0,
+});
+const AMMO_EMPTY_MAT = new THREE.MeshBasicMaterial({
+  color: 0x93c5fd,
+  transparent: true,
+  opacity: 0.52,
+  depthWrite: false,
+});
+
 const cachedTemplatePromises = new Map<string, Promise<KidTemplate>>();
 
 export function loadKidTemplate(url = './assets/characters/kid.glb'): Promise<KidTemplate> {
@@ -105,6 +134,8 @@ export class KidRig {
   private readonly rollBallPivot = new THREE.Group();
   private readonly rollBallMesh: THREE.Mesh;
   private readonly groundRing: THREE.Mesh;
+  private readonly ammoGroup = new THREE.Group();
+  private readonly ammoPips: Array<{ core: THREE.Mesh; outline: THREE.Mesh; slot: THREE.Group }> = [];
 
   private baseTeamColor: THREE.Color;
   private currentTeam: number;
@@ -175,6 +206,22 @@ export class KidRig {
     this.groundRing = new THREE.Mesh(ringGeom, ringMat);
     this.groundRing.position.y = 0.04;
     this.root.add(this.groundRing);
+
+    // Overhead snowball pips shown while packing or attempting to throw empty
+    this.ammoGroup.position.set(0, 2.08, 0);
+    this.ammoGroup.visible = false;
+    for (let i = 0; i < 3; i++) {
+      const slot = new THREE.Group();
+      slot.position.set((i - 1) * 0.28, 0, 0);
+      const outline = new THREE.Mesh(AMMO_PIP_OUTLINE_GEOM, AMMO_OUTLINE_MAT);
+      outline.renderOrder = 8;
+      const core = new THREE.Mesh(AMMO_PIP_GEOM, AMMO_FILLED_MAT);
+      core.renderOrder = 9;
+      slot.add(outline, core);
+      this.ammoPips.push({ core, outline, slot });
+      this.ammoGroup.add(slot);
+    }
+    this.root.add(this.ammoGroup);
 
     this.mixer = new THREE.AnimationMixer(this.meshRoot);
     for (const name of CLIP_NAMES) {
@@ -325,6 +372,7 @@ export class KidRig {
       );
       this.yawPivot.quaternion.copy(this.tmpQuat);
       this.rollBallPivot.visible = false;
+      this.ammoGroup.visible = false;
       this.holdClip('Stuck', true, 1.0);
       this.mixer.update(dt);
       return;
@@ -348,9 +396,33 @@ export class KidRig {
       this.yawPivot.rotation.set(0, fighter.fallYaw, 0, 'YXZ');
       this.yawPivot.rotateX(THREE.MathUtils.degToRad(85));
       this.rollBallPivot.visible = false;
+      this.ammoGroup.visible = false;
       this.holdClip('Flail', false, 1.0);
       this.mixer.update(dt);
       return;
+    }
+
+    const showAmmo = fighter.packing || fighter.emptyThrowHintTimer > 0;
+    this.ammoGroup.visible = showAmmo;
+    if (showAmmo) {
+      this.ammoGroup.position.y = this.nameSprite?.visible ? 2.42 : 2.08;
+      const packProg = fighter.getPackProgress();
+      for (let i = 0; i < this.ammoPips.length; i++) {
+        const pip = this.ammoPips[i];
+        if (i < fighter.snowballs) {
+          pip.core.material = AMMO_FILLED_MAT;
+          pip.outline.material = AMMO_OUTLINE_MAT;
+          pip.slot.scale.setScalar(1.0);
+        } else if (fighter.packing && i === fighter.snowballs) {
+          pip.core.material = AMMO_FILLED_MAT;
+          pip.outline.material = AMMO_OUTLINE_MAT;
+          pip.slot.scale.setScalar(0.35 + 0.65 * packProg);
+        } else {
+          pip.core.material = AMMO_EMPTY_MAT;
+          pip.outline.material = AMMO_EMPTY_OUTLINE_MAT;
+          pip.slot.scale.setScalar(0.88);
+        }
+      }
     }
 
     this.yawPivot.position.set(0, 0, 0);
@@ -393,9 +465,14 @@ export class KidRig {
       this.holdClip('Build', true, 1.0);
       this.wasWindPose = false;
     } else {
-      if (this.wasWindPose && this.currentClip === 'Throw') {
+      if (this.wasWindPose) {
         this.wasWindPose = false;
-        this.currentClip = null;
+        if (this.currentClip === 'Throw') {
+          this.actions.Throw.paused = false;
+        }
+      }
+      if (fighter.rolling) {
+        this.oneShotLeft = 0;
       }
       if (this.oneShotLeft > 0) {
         this.oneShotLeft -= dt;

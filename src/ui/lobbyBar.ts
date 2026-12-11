@@ -10,6 +10,25 @@ export interface LobbyBarCallbacks {
   onLeave: () => void;
 }
 
+export function formatLobbyStatusText(snap: NetWorldSnap, isHost: boolean): string {
+  if (snap.phase !== 'lobby') return '';
+  if (snap.countdown !== null) {
+    const modeTxt = snap.matchMode === 'story' ? 'STORY CO-OP' : '3v3 VERSUS';
+    return `Starting ${modeTxt} in ${Math.max(1, Math.ceil(snap.countdown))}…`;
+  }
+  const nPlayers = snap.players.length;
+  const storyVotes = snap.players.filter((p) => p.vote === 'story').length;
+  const versusVotes = snap.players.filter((p) => p.vote === 'versus').length;
+  if (storyVotes > 0 || versusVotes > 0) {
+    return isHost
+      ? `Votes — Story ${storyVotes}/${nPlayers} · Versus ${versusVotes}/${nPlayers} · Pick Story or Versus to start`
+      : `Votes — Story ${storyVotes}/${nPlayers} · Versus ${versusVotes}/${nPlayers} · Host starts when ready`;
+  }
+  return isHost
+    ? 'Stand on STORY or VERSUS & press THROW (or click Start) to start'
+    : 'Waiting for host to start · Walk on STORY/VERSUS to vote';
+}
+
 /**
  * Top-edge Party / Lobby Bar:
  * - Offline Main Menu: quick Host Party / Join Code / Public buttons right from the top of the menu
@@ -165,14 +184,11 @@ export class LobbyBar {
     this.btnCopy.dataset.room = snap.room;
     this.btnCopy.style.display = inLobby ? 'inline-block' : 'none';
 
-    const storyVotes = snap.players.filter((p) => p.vote === 'story').length;
-    const versusVotes = snap.players.filter((p) => p.vote === 'versus').length;
     const nPlayers = snap.players.length;
-    this.countsEl.textContent = `${nPlayers}/6 in lobby`;
-
     const me = snap.players.find((p) => p.id === localPlayerId);
     this.myTeam = me?.team ?? 0;
     const isHost = Boolean(localPlayerId && snap.hostId === localPlayerId);
+    this.countsEl.textContent = isHost ? `${nPlayers}/6 in lobby · Host` : `${nPlayers}/6 in lobby`;
 
     this.btnSwap.style.display = inLobby ? 'inline-block' : 'none';
     this.btnSwap.textContent = this.myTeam === 0 ? 'Team: Red' : 'Team: Blue';
@@ -180,17 +196,6 @@ export class LobbyBar {
     this.btnStartVersus.style.display = inLobby && isHost ? 'inline-block' : 'none';
     this.btnLobby.style.display = !inLobby && isHost ? 'inline-block' : 'none';
 
-    if (inLobby) {
-      if (snap.countdown !== null) {
-        const modeTxt = snap.matchMode === 'story' ? 'STORY CO-OP' : '3v3 VERSUS';
-        this.infoEl.textContent = `Starting ${modeTxt} in ${Math.max(1, Math.ceil(snap.countdown))}…`;
-      } else if (storyVotes > 0 || versusVotes > 0) {
-        this.infoEl.textContent = `Votes — Story ${storyVotes}/${nPlayers} · Versus ${versusVotes}/${nPlayers}`;
-      } else {
-        this.infoEl.textContent = 'Stand on STORY or VERSUS & press THROW together';
-      }
-    } else {
-      this.infoEl.textContent = '';
-    }
+    this.infoEl.textContent = formatLobbyStatusText(snap, isHost);
   }
 }

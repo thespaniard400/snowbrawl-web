@@ -54,6 +54,13 @@ const ROUND_TIME_LIMIT = 120;
 const MAX_ROUNDS = 3;
 const ROUND_OVER_AUTO_NEXT = 4.5;
 const MATCH_OVER_AUTO_LOBBY = 6.5;
+const TOD_PERIOD = 3.0;
+const MENU_TOD_CYCLE_RATE = 0.025;
+
+function wrapTodClock(t: number): number {
+  if (!Number.isFinite(t)) return 0;
+  return ((t % TOD_PERIOD) + TOD_PERIOD) % TOD_PERIOD;
+}
 
 const r3 = (v: number): number => Math.round(v * 1000) / 1000;
 const r2 = (v: number): number => Math.round(v * 100) / 100;
@@ -158,6 +165,8 @@ export class SnowbrawlRoom extends DurableObject<Env> {
   private readonly events: SimEvent[] = [];
 
   private phase: OnlinePhase = 'lobby';
+  private phaseSeq = 1;
+  private matchSeq = 0;
   private matchMode: OnlineMatchMode = 'story';
   private hostForceStart = false;
   private round = 1;
@@ -165,8 +174,10 @@ export class SnowbrawlRoom extends DurableObject<Env> {
   private lastWinner: -1 | 0 | 1 = -1;
   private roundTimeLeft = ROUND_TIME_LIMIT;
   private roundElapsed = 0;
+  private roundEndTod: number | null = null;
   private phaseElapsed = 0;
   private lobbyIdleElapsed = 0;
+  private lobbyTodBase = 0;
   private countdown: number | null = null;
   private roomElapsed = 0;
 
@@ -187,16 +198,31 @@ export class SnowbrawlRoom extends DurableObject<Env> {
   }
 
   private get desiredTod(): number {
-    if (this.phase === 'lobby') return 0;
-    const base = Math.min(2, Math.max(0, this.round - 1));
-    const progress = Math.min(1, Math.max(0, this.roundElapsed / 75));
-    return base < 2 ? base + progress * 0.82 : 2.0 + progress * 0.32;
+    if (this.phase === 'lobby') {
+      return wrapTodClock(this.lobbyTodBase + this.lobbyIdleElapsed * MENU_TOD_CYCLE_RATE);
+    }
+    const tStart = (Math.max(1, this.round) - 1) % TOD_PERIOD;
+    if (this.phase === 'playing') {
+      const progress = Math.min(1, Math.max(0, this.roundElapsed / ROUND_TIME_LIMIT));
+      return wrapTodClock(tStart + progress);
+    }
+    const endTod = this.roundEndTod ?? tStart;
+    const settleSec = Math.max(0.5, ROUND_OVER_AUTO_NEXT * 0.8);
+    const p = Math.min(1, Math.max(0, this.phaseElapsed) / settleSec);
+    const u = p * p * (3 - 2 * p);
+    return wrapTodClock(endTod + (tStart + 1 - endTod) * u);
   }
 
   private getHostId(): string | null {
     let best: RoomPlayer | null = null;
     for (const p of this.players.values()) {
-      if (!best || p.joinedAt < best.joinedAt) best = p;
+      if (
+        !best ||
+        p.joinedAt < best.joinedAt ||
+        (p.joinedAt === best.joinedAt && Number(p.id) < Number(best.id))
+      ) {
+        best = p;
+      }
     }
     return best ? best.id : null;
   }
@@ -234,6 +260,21 @@ export class SnowbrawlRoom extends DurableObject<Env> {
         // Ignore closing socket
       }
     }
+  }
+
+  private broadcastRoomState(): void {
+    if (this.players.size === 0) return;
+    this.broadcast({
+      t: 'room_state',
+      phaseSeq: this.phaseSeq,
+      matchSeq: this.matchSeq,
+      phase: this.phase,
+      matchMode: this.matchMode,
+      hostId: this.getHostId(),
+      countdown: this.countdown !== null ? r2(this.countdown) : null,
+      round: this.round,
+      tod: r3(this.desiredTod),
+    });
   }
 
   private findFighter(id: string): FighterSim | undefined {
@@ -275,6 +316,7 @@ export class SnowbrawlRoom extends DurableObject<Env> {
 
   private enterLobby(resetSnow = true): void {
     this.phase = 'lobby';
+    this.phaseSeq++;
     this.hostForceStart = false;
     this.round = 1;
     this.teamWins[0] = 0;
@@ -282,8 +324,10 @@ export class SnowbrawlRoom extends DurableObject<Env> {
     this.lastWinner = -1;
     this.roundTimeLeft = ROUND_TIME_LIMIT;
     this.roundElapsed = 0;
+    this.roundEndTod = null;
     this.phaseElapsed = 0;
     this.lobbyIdleElapsed = 0;
+    this.lobbyTodBase = 0;
     this.countdown = null;
     this.snowballs.length = 0;
     this.boulders.length = 0;
@@ -304,6 +348,7 @@ export class SnowbrawlRoom extends DurableObject<Env> {
       p.vote = null;
       p.wasThrowHeld = false;
       p.pendingJump = false;
+      p.input = createIdleInput(p.input.aimYaw);
       const spot = this.lobbySpawnSpot(idx++);
       const fid = `p_${p.id}`;
       p.fighterId = fid;
@@ -348,9 +393,13 @@ export class SnowbrawlRoom extends DurableObject<Env> {
       })
     );
 
-    if (resetSnow && this.players.size > 0) {
-      this.broadcast({ t: 'snow_full', ops: this.snowField.journal.slice() });
-      this.snowField.drainPendingOps();
+    if (this.players.size > 0) {
+      if (resetSnow) {
+        this.broadcast({ t: 'snow_full', ops: this.snowField.journal.slice() });
+        this.snowField.drainPendingOps();
+      }
+      this.broadcastRoomState();
+      this.broadcastSnapshot();
     }
   }
 
@@ -358,12 +407,15 @@ export class SnowbrawlRoom extends DurableObject<Env> {
     this.matchMode = mode;
     this.hostForceStart = false;
     this.phase = 'playing';
+    this.phaseSeq++;
+    this.matchSeq++;
     this.round = 1;
     this.teamWins[0] = 0;
     this.teamWins[1] = 0;
     this.lastWinner = -1;
     this.roundTimeLeft = ROUND_TIME_LIMIT;
     this.roundElapsed = 0;
+    this.roundEndTod = null;
     this.phaseElapsed = 0;
     this.countdown = null;
     this.snowballs.length = 0;
@@ -438,14 +490,18 @@ export class SnowbrawlRoom extends DurableObject<Env> {
 
     this.broadcast({ t: 'snow_full', ops: this.snowField.journal.slice() });
     this.snowField.drainPendingOps();
+    this.broadcastRoomState();
+    this.broadcastSnapshot();
   }
 
   private startNextRound(): void {
     if (this.phase !== 'round_over') return;
     this.round++;
     this.phase = 'playing';
+    this.phaseSeq++;
     this.roundTimeLeft = ROUND_TIME_LIMIT;
     this.roundElapsed = 0;
+    this.roundEndTod = null;
     this.phaseElapsed = 0;
     this.lastWinner = -1;
     this.snowballs.length = 0;
@@ -457,6 +513,7 @@ export class SnowbrawlRoom extends DurableObject<Env> {
     for (const bot of this.bots.values()) {
       bot.resetForRound();
     }
+    this.broadcastRoomState();
   }
 
   private countStanding(team: 0 | 1): number {
@@ -468,6 +525,8 @@ export class SnowbrawlRoom extends DurableObject<Env> {
   }
 
   private endRound(winner: -1 | 0 | 1): void {
+    const tStart = (Math.max(1, this.round) - 1) % TOD_PERIOD;
+    this.roundEndTod = tStart + Math.min(1, Math.max(0, this.roundElapsed / ROUND_TIME_LIMIT));
     this.lastWinner = winner;
     if (winner === 0 || winner === 1) {
       this.teamWins[winner]++;
@@ -482,6 +541,8 @@ export class SnowbrawlRoom extends DurableObject<Env> {
     this.phaseElapsed = 0;
     const seriesDone = this.teamWins[0] >= 2 || this.teamWins[1] >= 2 || this.round >= MAX_ROUNDS;
     this.phase = seriesDone ? 'match_over' : 'round_over';
+    this.phaseSeq++;
+    this.broadcastRoomState();
   }
 
   private stepSimulation(dt: number): void {
@@ -526,21 +587,29 @@ export class SnowbrawlRoom extends DurableObject<Env> {
         inp = createIdleInput(f.aimYaw);
       }
 
-      const prevHits = f.hitsTaken;
+      f.warmupMode = this.phase === 'lobby';
       f.step(dt, inp, this.snowField, cb);
 
       if (this.phase === 'lobby') {
-        if (f.hitsTaken > prevHits) f.hitsTaken = 0;
-        if (f.knockedOut) f.revive(this.snowField, f.x, f.z, f.yaw);
 
         const player = playerByFighter.get(f.id);
         if (player) {
           const throwNow = Boolean(inp.throwHeld && !inp.rollHeld && !f.rolling);
-          if (throwNow && !player.wasThrowHeld) {
+          if (throwNow && !player.wasThrowHeld && this.lobbyIdleElapsed >= 0.35) {
             const word = this.menu.findWordAt(f.x, f.z);
             if (word === 'Story' || word === 'Versus') {
-              player.vote = word === 'Story' ? 'story' : 'versus';
-              this.hostForceStart = false;
+              const pickedMode: OnlineMatchMode = word === 'Story' ? 'story' : 'versus';
+              player.vote = pickedMode;
+              if (player.id === this.getHostId()) {
+                // Host stepping onto Story/Versus & throwing starts the match directly without waiting for guests
+                const modeChanged = this.matchMode !== pickedMode;
+                this.matchMode = pickedMode;
+                this.hostForceStart = true;
+                if (this.countdown === null || modeChanged) {
+                  this.countdown = this.players.size <= 1 ? 0.5 : 1.5;
+                  this.broadcastRoomState();
+                }
+              }
             }
           }
           player.wasThrowHeld = throwNow;
@@ -565,25 +634,27 @@ export class SnowbrawlRoom extends DurableObject<Env> {
     if (this.phase === 'lobby') {
       this.lobbyIdleElapsed += dt;
       if (this.players.size > 0) {
-        let storyVotes = 0;
-        let versusVotes = 0;
-        for (const p of this.players.values()) {
-          if (p.vote === 'story') storyVotes++;
-          else if (p.vote === 'versus') versusVotes++;
-        }
+        if (!this.hostForceStart) {
+          let storyVotes = 0;
+          let versusVotes = 0;
+          for (const p of this.players.values()) {
+            if (p.vote === 'story') storyVotes++;
+            else if (p.vote === 'versus') versusVotes++;
+          }
 
-        if (storyVotes === this.players.size) {
-          this.matchMode = 'story';
-          if (this.countdown === null) {
-            this.countdown = this.players.size === 1 ? 0.6 : 3.0;
+          if (storyVotes === this.players.size) {
+            this.matchMode = 'story';
+            if (this.countdown === null) {
+              this.countdown = this.players.size <= 1 ? 0.5 : 1.5;
+            }
+          } else if (versusVotes === this.players.size) {
+            this.matchMode = 'versus';
+            if (this.countdown === null) {
+              this.countdown = this.players.size <= 1 ? 0.5 : 1.5;
+            }
+          } else {
+            this.countdown = null;
           }
-        } else if (versusVotes === this.players.size) {
-          this.matchMode = 'versus';
-          if (this.countdown === null) {
-            this.countdown = this.players.size === 1 ? 0.6 : 3.0;
-          }
-        } else if (!this.hostForceStart) {
-          this.countdown = null;
         }
 
         if (this.countdown !== null) {
@@ -697,6 +768,8 @@ export class SnowbrawlRoom extends DurableObject<Env> {
 
     return {
       seq: ++this.snapSeq,
+      phaseSeq: this.phaseSeq,
+      matchSeq: this.matchSeq,
       room: this.roomName,
       isPublic: this.isPublic,
       hostId: this.getHostId(),
@@ -706,7 +779,7 @@ export class SnowbrawlRoom extends DurableObject<Env> {
       wins: [this.teamWins[0], this.teamWins[1]],
       timeLeft: r2(this.roundTimeLeft),
       lastWinner: this.lastWinner,
-      tod: this.desiredTod,
+      tod: r3(this.desiredTod),
       countdown: this.countdown !== null ? r2(this.countdown) : null,
       roomElapsed: r2(this.roomElapsed),
       players,
@@ -802,6 +875,7 @@ export class SnowbrawlRoom extends DurableObject<Env> {
   private detachPlayer(ws: WebSocket): void {
     const att = ws.deserializeAttachment() as WsAttachment | null;
     if (!att?.playerId) return;
+    const wasHost = att.playerId === this.getHostId();
     const player = this.players.get(att.playerId);
     if (!player) return;
     this.players.delete(att.playerId);
@@ -825,6 +899,12 @@ export class SnowbrawlRoom extends DurableObject<Env> {
       return;
     }
 
+    if (wasHost && this.phase === 'lobby' && this.hostForceStart) {
+      this.hostForceStart = false;
+      this.countdown = null;
+    }
+
+    this.broadcastRoomState();
     this.broadcastSnapshot();
   }
 
@@ -863,6 +943,9 @@ export class SnowbrawlRoom extends DurableObject<Env> {
     const att = ws.deserializeAttachment() as WsAttachment | null;
     const player = att?.playerId ? this.players.get(att.playerId) : undefined;
     if (!player) return;
+    if (this.players.size > 0 && this.tickTimer === null) {
+      this.startTicker();
+    }
 
     if (parsed.t === 'i') {
       const seq = Number(parsed.seq) | 0;
@@ -909,22 +992,27 @@ export class SnowbrawlRoom extends DurableObject<Env> {
 
     if (parsed.t === 'vote' && this.phase === 'lobby') {
       player.vote = parsed.mode === 'story' || parsed.mode === 'versus' ? parsed.mode : null;
-      this.hostForceStart = false;
       return;
     }
 
     if (parsed.t === 'start' && this.phase === 'lobby') {
       if (player.id === this.getHostId()) {
-        if (parsed.mode === 'story' || parsed.mode === 'versus') {
-          this.matchMode = parsed.mode;
-        }
+        const nextMode: OnlineMatchMode =
+          parsed.mode === 'story' || parsed.mode === 'versus' ? parsed.mode : this.matchMode;
+        const modeChanged = this.matchMode !== nextMode;
+        this.matchMode = nextMode;
+        player.vote = nextMode;
         this.hostForceStart = true;
-        this.countdown = 0.8;
+        if (this.countdown === null || modeChanged) {
+          this.countdown = this.players.size <= 1 ? 0.5 : 1.5;
+          this.broadcastRoomState();
+          this.broadcastSnapshot();
+        }
       }
       return;
     }
 
-    if (parsed.t === 'lobby') {
+    if (parsed.t === 'lobby' || parsed.t === 'return_to_menu') {
       if (player.id === this.getHostId()) {
         this.enterLobby(true);
       }

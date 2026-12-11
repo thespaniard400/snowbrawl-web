@@ -82,9 +82,7 @@ export class TouchControls {
   private aimRight = 0;
   private throwHeld = false;
   private throwPulseQueued = false;
-  private rollToggled = false;
-  private launchClearAfterFrames = 0;
-  private prevCtxRolling = false;
+  private rollHeld = false;
   private jumpQueued = false;
   private jumpHeld = false;
   private packHeld = false;
@@ -165,8 +163,7 @@ export class TouchControls {
   clearInput(): void {
     this.resetStick();
     this.resetThrow();
-    this.rollToggled = false;
-    this.launchClearAfterFrames = 0;
+    this.rollHeld = false;
     this.rollBtn.classList.remove('active', 'pressed');
     this.jumpHeld = false;
     this.jumpQueued = false;
@@ -245,13 +242,14 @@ export class TouchControls {
 
   private releaseAllActionVisuals(): void {
     this.resetThrow();
+    this.rollHeld = false;
     this.jumpHeld = false;
     this.packHeld = false;
     this.buildHeld = false;
     this.jumpBtn.classList.remove('pressed');
     this.packBtn.classList.remove('pressed');
     this.wallBtn.classList.remove('pressed');
-    this.rollBtn.classList.remove('pressed');
+    this.rollBtn.classList.remove('active', 'pressed');
   }
 
   private bindEvents(): void {
@@ -341,10 +339,6 @@ export class TouchControls {
       this.throwHeld = true;
       this.throwPulseQueued = true;
       this.activitySinceSample = true;
-      if (this.rollToggled) {
-        // Keep rollHeld=true for 3 samples so FighterSim sees throwHeld & rollHeld together to LAUNCH
-        this.launchClearAfterFrames = 3;
-      }
     };
 
     const onThrowMove = (e: PointerEvent): void => {
@@ -410,23 +404,6 @@ export class TouchControls {
       };
     };
 
-    const onRollDown = (e: PointerEvent): void => {
-      e.preventDefault();
-      e.stopPropagation();
-      this.activate();
-      this.cb.onFirstInteraction?.();
-      this.rollToggled = !this.rollToggled;
-      this.launchClearAfterFrames = 0;
-      this.rollBtn.classList.toggle('active', this.rollToggled);
-      this.rollBtn.classList.add('pressed');
-      this.activitySinceSample = true;
-    };
-    const onRollUp = (e: PointerEvent): void => {
-      e.preventDefault();
-      e.stopPropagation();
-      this.rollBtn.classList.remove('pressed');
-    };
-
     // Hardware ground-truth touch cleanup for iPadOS / iOS Safari
     const onWindowTouchEnd = (e: TouchEvent): void => {
       if (e.touches && e.touches.length === 0) {
@@ -454,11 +431,15 @@ export class TouchControls {
     this.throwBtn.addEventListener('touchmove', preventNativeTouchEnd, { passive: false });
     this.throwBtn.addEventListener('touchend', preventNativeTouchEnd, { passive: false });
 
-    this.rollBtn.addEventListener('pointerdown', onRollDown);
-    this.rollBtn.addEventListener('pointerup', onRollUp);
-    this.rollBtn.addEventListener('pointercancel', onRollUp);
-    this.rollBtn.addEventListener('touchstart', preventMultiTouchStart, { passive: false });
-    this.rollBtn.addEventListener('touchend', preventNativeTouchEnd, { passive: false });
+    const unbindRoll = bindHoldBtn(
+      this.rollBtn,
+      () => {
+        this.rollHeld = true;
+      },
+      () => {
+        this.rollHeld = false;
+      }
+    );
 
     const onPointerMoveWin = (e: PointerEvent): void => {
       onStickMove(e);
@@ -543,12 +524,6 @@ export class TouchControls {
       this.throwBtn.removeEventListener('touchmove', preventNativeTouchEnd);
       this.throwBtn.removeEventListener('touchend', preventNativeTouchEnd);
 
-      this.rollBtn.removeEventListener('pointerdown', onRollDown);
-      this.rollBtn.removeEventListener('pointerup', onRollUp);
-      this.rollBtn.removeEventListener('pointercancel', onRollUp);
-      this.rollBtn.removeEventListener('touchstart', preventMultiTouchStart);
-      this.rollBtn.removeEventListener('touchend', preventNativeTouchEnd);
-
       window.removeEventListener('pointermove', onPointerMoveWin);
       window.removeEventListener('pointerup', onPointerUpWin);
       window.removeEventListener('pointercancel', onPointerUpWin);
@@ -556,6 +531,7 @@ export class TouchControls {
       window.removeEventListener('touchcancel', onWindowTouchEnd);
       window.removeEventListener('blur', onWindowBlur);
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      unbindRoll();
       unbindJump();
       unbindPack();
       unbindWall();
@@ -568,7 +544,7 @@ export class TouchControls {
       Math.hypot(this.forward, this.right) > 0 ||
       this.throwHeld ||
       this.throwPulseQueued ||
-      this.rollToggled ||
+      this.rollHeld ||
       this.jumpQueued ||
       this.jumpHeld ||
       this.packHeld ||
@@ -581,7 +557,7 @@ export class TouchControls {
       aimForward: this.aimForward,
       aimRight: this.aimRight,
       throwHeld: this.throwHeld || this.throwPulseQueued,
-      rollHeld: this.rollToggled,
+      rollHeld: this.rollHeld,
       jumpPressed: this.jumpQueued,
       jumpHeld: this.jumpHeld,
       packHeld: this.packHeld,
@@ -592,25 +568,10 @@ export class TouchControls {
     this.jumpQueued = false;
     this.throwPulseQueued = false;
     this.activitySinceSample = false;
-    if (this.launchClearAfterFrames > 0) {
-      this.launchClearAfterFrames--;
-      if (this.launchClearAfterFrames === 0) {
-        this.rollToggled = false;
-        this.rollBtn.classList.remove('active');
-      }
-    }
     return out;
   }
 
   setContext(ctx: TouchContext): void {
-    // Sync toggle off if rolling ended externally (e.g., boulder hit wall/car or stun)
-    if (this.prevCtxRolling && !ctx.rolling && this.rollToggled) {
-      this.rollToggled = false;
-      this.launchClearAfterFrames = 0;
-      this.rollBtn.classList.remove('active');
-    }
-    this.prevCtxRolling = ctx.rolling;
-
     this.menuBtn.style.display = ctx.inMenu ? 'none' : 'inline-flex';
     this.muteBtn.textContent = ctx.muted ? 'Muted' : 'Sound';
     this.muteBtn.classList.toggle('is-muted', ctx.muted);
@@ -618,11 +579,11 @@ export class TouchControls {
       this.fullBtn.textContent = ctx.fullscreen ? 'Exit' : 'Full';
     }
 
-    this.throwLabelEl.textContent = ctx.rolling ? 'LAUNCH' : ctx.inMenu && ctx.hoveredMenu ? 'SELECT' : 'THROW';
-    this.throwBtn.classList.toggle('highlight', ctx.rolling || (ctx.inMenu && ctx.hoveredMenu));
+    this.throwLabelEl.textContent = ctx.inMenu && ctx.hoveredMenu ? 'SELECT' : 'THROW';
+    this.throwBtn.classList.toggle('highlight', Boolean(ctx.inMenu && ctx.hoveredMenu));
 
-    this.rollBtn.textContent = ctx.rolling ? 'DROP' : 'ROLL';
-    this.rollBtn.classList.toggle('active', this.rollToggled || ctx.rolling);
+    this.rollBtn.textContent = ctx.rolling ? 'LAUNCH' : 'ROLL';
+    this.rollBtn.classList.toggle('active', this.rollHeld || ctx.rolling);
 
     this.packBtn.classList.toggle('highlight', !ctx.inMenu && (ctx.packing || ctx.ammo <= 0));
     this.wallBtn.classList.toggle('highlight', ctx.building);

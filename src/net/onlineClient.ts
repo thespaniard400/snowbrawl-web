@@ -8,6 +8,7 @@ import {
   NetWorldSnap,
   normalizeRoomCode,
   OnlineMatchMode,
+  OnlinePhase,
   PUBLIC_ROOM,
   ServerMsg,
 } from '../sim/netProtocol';
@@ -75,6 +76,8 @@ export class OnlineClient {
   localFighterId: string | null = null;
   hostId: string | null = null;
   pingMs = 0;
+  phaseSeq = 0;
+  matchSeq = 0;
   latestSnap: NetWorldSnap | null = null;
 
   private ws: WebSocket | null = null;
@@ -98,9 +101,15 @@ export class OnlineClient {
   private errZ = 0;
   private lastPredPhase: string | null = null;
   private lastPredFighterId: string | null = null;
+  private lastObservedPhase: OnlinePhase | null = null;
+  private lastSnapSeq = 0;
+  private lastReturnHandledPhaseSeq = -1;
+  private wasInMatchSinceLobby = false;
 
   onStatusChange?: () => void;
   onSnap?: (snap: NetWorldSnap) => void;
+  onPhaseChange?: (phase: OnlinePhase, prevPhase: OnlinePhase | null, snap: NetWorldSnap | null) => void;
+  onReturnToMenu?: (phaseSeq: number) => void;
 
   bindSnowField(field: SnowFieldSim): void {
     this.snowFieldRef = field;
@@ -112,6 +121,14 @@ export class OnlineClient {
 
   get isHost(): boolean {
     return Boolean(this.localPlayerId && this.hostId && this.localPlayerId === this.hostId);
+  }
+
+  get currentPhase(): OnlinePhase | null {
+    return this.latestSnap?.phase ?? this.lastObservedPhase;
+  }
+
+  get currentMatchMode(): OnlineMatchMode | null {
+    return this.latestSnap?.matchMode ?? null;
   }
 
   async createPrivateRoom(): Promise<string> {
@@ -200,6 +217,8 @@ export class OnlineClient {
     this.localPlayerId = null;
     this.localFighterId = null;
     this.hostId = null;
+    this.phaseSeq = 0;
+    this.matchSeq = 0;
     this.latestSnap = null;
     this.simFighters.clear();
     this.simBalls.clear();
@@ -215,6 +234,10 @@ export class OnlineClient {
     this.prevAimYaw = 0;
     this.lastPredPhase = null;
     this.lastPredFighterId = null;
+    this.lastObservedPhase = null;
+    this.lastSnapSeq = 0;
+    this.lastReturnHandledPhaseSeq = -1;
+    this.wasInMatchSinceLobby = false;
   }
 
   disconnect(): void {
@@ -264,6 +287,12 @@ export class OnlineClient {
       this.room = msg.room;
       this.isPublic = msg.isPublic;
       this.hostId = msg.hostId;
+      this.phaseSeq = 0;
+      this.matchSeq = 0;
+      this.lastSnapSeq = 0;
+      this.lastObservedPhase = null;
+      this.lastReturnHandledPhaseSeq = -1;
+      this.wasInMatchSinceLobby = false;
       if (this.snowFieldRef) {
         this.snowFieldRef.resetField();
         for (const op of msg.snowOps) {
@@ -275,16 +304,90 @@ export class OnlineClient {
       return;
     }
 
+    if (msg.t === 'room_state') {
+      if (msg.phaseSeq < this.phaseSeq) return;
+      this.hostId = msg.hostId;
+      if (this.latestSnap) {
+        this.latestSnap.phase = msg.phase;
+        this.latestSnap.phaseSeq = msg.phaseSeq;
+        this.latestSnap.matchSeq = msg.matchSeq;
+        this.latestSnap.matchMode = msg.matchMode;
+        this.latestSnap.hostId = msg.hostId;
+        this.latestSnap.countdown = msg.countdown;
+        this.latestSnap.round = msg.round;
+        this.latestSnap.tod = msg.tod;
+      }
+      this.processPhaseTransition(msg.phase, msg.phaseSeq, msg.matchSeq, this.latestSnap);
+      return;
+    }
+
     if (msg.t === 'snap') {
+      if (msg.snap.phaseSeq < this.phaseSeq) return;
+      if (msg.snap.phaseSeq === this.phaseSeq && msg.snap.seq <= this.lastSnapSeq) return;
       this.applySnap(msg.snap);
     }
   }
 
+  private processPhaseTransition(
+    phase: OnlinePhase,
+    phaseSeq: number,
+    matchSeq: number,
+    snap: NetWorldSnap | null
+  ): void {
+    const prevPhase = this.lastObservedPhase;
+    const seqAdvanced = phaseSeq > this.phaseSeq;
+    const matchChanged = matchSeq > this.matchSeq;
+    const phaseChanged = phase !== prevPhase;
+
+    if (phase !== 'lobby') {
+      this.wasInMatchSinceLobby = true;
+    }
+
+    if (seqAdvanced || phaseChanged) {
+      if (seqAdvanced) {
+        this.phaseSeq = phaseSeq;
+      }
+      if (matchChanged) {
+        this.matchSeq = matchSeq;
+      }
+      this.localPred = null;
+      this.pendingInputs.length = 0;
+      this.errX = 0;
+      this.errY = 0;
+      this.errZ = 0;
+      if (phase === 'lobby' || prevPhase === 'lobby' || matchChanged) {
+        this.simFighters.clear();
+        this.simBalls.clear();
+        this.simBoulders.clear();
+        this.pendingEvents.length = 0;
+      }
+      this.lastObservedPhase = phase;
+      this.onPhaseChange?.(phase, prevPhase, snap);
+    }
+
+    const wasInMatch =
+      this.wasInMatchSinceLobby ||
+      prevPhase === 'playing' ||
+      prevPhase === 'round_over' ||
+      prevPhase === 'match_over';
+    if (phase === 'lobby' && prevPhase !== null && wasInMatch && this.lastReturnHandledPhaseSeq !== phaseSeq) {
+      this.lastReturnHandledPhaseSeq = phaseSeq;
+      this.wasInMatchSinceLobby = false;
+      this.simFighters.clear();
+      this.simBalls.clear();
+      this.simBoulders.clear();
+      this.pendingEvents.length = 0;
+      this.onReturnToMenu?.(phaseSeq);
+    }
+  }
+
   private applySnap(snap: NetWorldSnap): void {
+    this.lastSnapSeq = snap.seq;
     this.latestSnap = snap;
     this.hostId = snap.hostId;
     const me = snap.players.find((p) => p.id === this.localPlayerId);
     this.localFighterId = me?.fighterId ?? null;
+    this.processPhaseTransition(snap.phase, snap.phaseSeq, snap.matchSeq, snap);
 
     if (snap.snowOps && this.snowFieldRef) {
       for (const op of snap.snowOps) {
@@ -418,6 +521,10 @@ export class OnlineClient {
 
   returnToLobby(): void {
     this.send({ t: 'lobby' });
+  }
+
+  returnToMenu(): void {
+    this.returnToLobby();
   }
 
   requestRematch(): void {

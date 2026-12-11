@@ -5,7 +5,7 @@ Tracked issues for `thespaniard400/snowbrawl-web`.
 ---
 
 ## 1. Replace placeholder car headlight boxes with model-fitted headlights, taillights & police/firetruck sirens
-- **Status:** `OPEN` *(pending GitHub sync)*
+- **Status:** `DONE` *(committed — pending deploy)*
 - **Affected files:**
   - `src/render/townTrafficRenderer.ts` (`headInst`, `tailInst`, per-model vehicle templates)
   - `public/assets/vehicles/specs.json` & `public/assets/vehicles/*.glb`
@@ -18,7 +18,7 @@ Tracked issues for `thespaniard400/snowbrawl-web`.
 ---
 
 ## 2. Add fake night headlight road beams using lightweight ground geometry
-- **Status:** `OPEN` *(pending GitHub sync)*
+- **Status:** `DONE` *(committed — pending deploy)*
 - **Affected files:**
   - `src/render/townTrafficRenderer.ts`
   - `src/render/timeOfDay.ts`
@@ -31,7 +31,7 @@ Tracked issues for `thespaniard400/snowbrawl-web`.
 ---
 
 ## 3. Add Christmas light points on wreaths, garlands, and building silhouettes at night
-- **Status:** `OPEN` *(pending GitHub sync)*
+- **Status:** `DONE` *(committed — pending deploy)*
 - **Affected files:**
   - `Z:\Snowbrawl\building_textures\scripts\festive_3d_decor.py` & `Z:\SnowbrawlWeb\public\assets\buildings\row_*_uv*.glb`
   - `src/render/townScene.ts` (`festiveBulbsMat`, silhouette roof/cornice string lights)
@@ -43,7 +43,7 @@ Tracked issues for `thespaniard400/snowbrawl-web`.
 ---
 
 ## 4. Host should be able to start the game directly without waiting for everyone on the vote
-- **Status:** `OPEN` *(pending GitHub sync)*
+- **Status:** `DONE` *(committed — pending multiplayer retest & deploy)*
 - **Affected files:**
   - `server/src/room.ts`
   - `src/main.ts`
@@ -54,7 +54,7 @@ Tracked issues for `thespaniard400/snowbrawl-web`.
 ---
 
 ## 5. Game starts muted on first site visit until user toggles mute off and back on
-- **Status:** `OPEN` *(pending GitHub sync)*
+- **Status:** `DONE` *(committed — pending deploy)*
 - **Affected files:**
   - `src/audio/sfxEngine.ts`
   - `src/main.ts`
@@ -65,7 +65,7 @@ Tracked issues for `thespaniard400/snowbrawl-web`.
 ---
 
 ## 6. Main menu kid should roll inside snow boulders like in-game instead of teleporting to crash location
-- **Status:** `OPEN` *(pending GitHub sync)*
+- **Status:** `DONE` *(committed — pending deploy)*
 - **Affected files:**
   - `src/sim/gameWorld.ts`
   - `src/sim/boulderSim.ts`
@@ -77,7 +77,7 @@ Tracked issues for `thespaniard400/snowbrawl-web`.
 ---
 
 ## 7. Hitting the bottom edge of the stage with a snow boulder lifts the snow plane and exposes underneath the map
-- **Status:** `OPEN` *(pending GitHub sync)*
+- **Status:** `DONE` *(committed — pending deploy)*
 - **Affected files:**
   - `src/sim/snowFieldSim.ts`
   - `src/render/snowFieldMesh.ts`
@@ -88,7 +88,7 @@ Tracked issues for `thespaniard400/snowbrawl-web`.
 ---
 
 ## 8. Show overhead snowball count while reloading and when trying to throw empty
-- **Status:** `OPEN` *(pending GitHub sync)*
+- **Status:** `DONE` *(committed — pending deploy)*
 - **Affected files:**
   - `src/render/fighterRenderer.ts`
   - `src/ui/` (overhead diegetic indicators)
@@ -99,7 +99,7 @@ Tracked issues for `thespaniard400/snowbrawl-web`.
 ---
 
 ## 9. Fix 3-player Return to Menu desync — third player stuck in Versus alone; Host controls transitions
-- **Status:** `OPEN` *(pending GitHub sync)*
+- **Status:** `DONE` *(committed — pending multiplayer retest & deploy)*
 - **Affected files:**
   - `server/src/room.ts`
   - `src/net/`
@@ -121,7 +121,7 @@ Tracked issues for `thespaniard400/snowbrawl-web`.
 ---
 
 ## 11. Fix Time of Day glitches — smooth round-to-round progression in Story and Versus
-- **Status:** `OPEN` *(pending GitHub sync)*
+- **Status:** `DONE` *(committed — pending deploy)*
 - **Affected files:**
   - `src/sim/gameWorld.ts`
   - `src/render/timeOfDay.ts`
@@ -132,7 +132,7 @@ Tracked issues for `thespaniard400/snowbrawl-web`.
 ---
 
 ## 12. Slowly cycle Time of Day on the main menu
-- **Status:** `OPEN` *(pending GitHub sync)*
+- **Status:** `DONE` *(committed — pending deploy)*
 - **Affected files:**
   - `src/render/timeOfDay.ts`
   - `src/main.ts`
@@ -142,7 +142,7 @@ Tracked issues for `thespaniard400/snowbrawl-web`.
 ---
 
 ## 13. Lobby snowball hits knock players down for 1 second before reviving
-- **Status:** `OPEN` *(pending GitHub sync)*
+- **Status:** `DONE` *(committed — pending multiplayer retest & deploy)*
 - **Affected files:**
   - `src/sim/gameWorld.ts`
   - `src/sim/fighterSim.ts`
@@ -152,7 +152,7 @@ Tracked issues for `thespaniard400/snowbrawl-web`.
 ---
 
 ## 14. Fix stuck arm-up throw animation when pressing roll while holding left-click throw
-- **Status:** `OPEN` *(pending GitHub sync)*
+- **Status:** `DONE` *(committed — pending deploy)*
 - **Affected files:**
   - `src/sim/fighterSim.ts`
   - `src/render/fighterRenderer.ts`
@@ -162,7 +162,7 @@ Tracked issues for `thespaniard400/snowbrawl-web`.
 ---
 
 ## 15. Simplify boulder rolling to hold-and-release single button (RMB)
-- **Status:** `OPEN` *(pending GitHub sync)*
+- **Status:** `DONE` *(committed — pending deploy)*
 - **Affected files:**
   - `src/main.ts` / `src/input/`
   - `src/sim/fighterSim.ts`
@@ -172,7 +172,7 @@ Tracked issues for `thespaniard400/snowbrawl-web`.
 ---
 
 ## 16. Face movement direction by default until throwing or rolling a snowball
-- **Status:** `OPEN` *(pending GitHub sync)*
+- **Status:** `DONE` *(committed — pending deploy)*
 - **Affected files:**
   - `src/sim/fighterSim.ts`
   - `src/render/fighterRenderer.ts`
@@ -183,7 +183,7 @@ Tracked issues for `thespaniard400/snowbrawl-web`.
 ---
 
 ## 17. Add alternate aim-relative movement option in Settings menu
-- **Status:** `OPEN` *(pending GitHub sync)*
+- **Status:** `DONE` *(committed — pending deploy)*
 - **Affected files:**
   - `src/settings.ts`
   - `src/ui/` (Settings panel)
@@ -194,7 +194,7 @@ Tracked issues for `thespaniard400/snowbrawl-web`.
 ---
 
 ## 18. Fix cursor-to-aim-line vertical parallax offset so throw line aims directly at cursor
-- **Status:** `OPEN` *(pending GitHub sync)*
+- **Status:** `DONE` *(committed — pending deploy)*
 - **Affected files:**
   - `src/input/inputManager.ts` (`aimPlane`, cursor raycast intersection height)
   - `src/render/projectileRenderer.ts` (throw aim line / trajectory preview)
@@ -206,7 +206,7 @@ Tracked issues for `thespaniard400/snowbrawl-web`.
 ---
 
 ## 19. Add progressive snow-boulder rolling sound effect that climaxes at full size
-- **Status:** `OPEN` *(pending GitHub sync)*
+- **Status:** `DONE` *(committed — pending deploy)*
 - **Affected files:**
   - `src/audio/sfxEngine.ts`
   - `src/sim/boulderSim.ts` / `src/sim/fighterSim.ts`
@@ -214,3 +214,47 @@ Tracked issues for `thespaniard400/snowbrawl-web`.
 - **Details:**
   - While rolling a snow boulder and aiming toward an enemy, players can't easily watch both the boulder size and their target.
   - Add a continuous progressive rolling/crunching sound effect whose pitch, fullness, and intensity scale with boulder radius, culminating in a clear audio climax/chime the moment the boulder reaches capture/full power size.
+
+---
+
+## CBB (Could Be Better) Follow-ups
+
+## 20. [CBB — #19] Upgrade snow-boulder rolling base audio
+- **Status:** `OPEN`
+- **Affected files:**
+  - `src/audio/sfxEngine.ts`
+- **Details:**
+  - Keep the progressive pitch ramp and full-size climax chime, and swap/layer a richer base rolling-snow sound sample/synthesis texture later.
+
+---
+
+## 21. [CBB — #16] Add leg/foot movement animation while throwing on the move
+- **Status:** `OPEN`
+- **Affected files:**
+  - `src/render/kidRig.ts`
+  - `public/assets/characters/kid.glb` (or layered lower-body animation blending)
+- **Details:**
+  - Currently `Throw` overrides the full body clip, causing the character's legs to appear to slide while moving and throwing. Add leg/foot running/stepping animation during throws on the move.
+
+---
+
+## 22. [CBB — #1] Emergency vehicle siren mode (police & firetruck)
+- **Status:** `DONE` *(committed — pending deploy)*
+- **Affected files:**
+  - `src/sim/townTraffic.ts`
+  - `src/sim/townCrowd.ts`
+  - `src/render/townTrafficRenderer.ts`
+- **Details:**
+  - Keep police car & firetruck sirens off during normal cruising.
+  - Add an occasional active emergency mode where sirens turn on, the emergency vehicle blows through red lights, and nearby traffic and pedestrians stop and yield.
+
+---
+
+## 23. [CBB — #11] Round-transition screen wipe to mask Time-of-Day handoff
+- **Status:** `OPEN`
+- **Affected files:**
+  - `src/ui/`
+  - `src/main.ts`
+  - `src/render/timeOfDay.ts`
+- **Details:**
+  - Whip a quick transition screen over the viewport between rounds to mask the day-cycle transition cleanly.

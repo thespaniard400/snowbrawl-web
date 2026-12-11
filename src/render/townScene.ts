@@ -147,6 +147,530 @@ const BULBS = [0xff261a, 0xffbf26, 0x338cff, 0x40e64d, 0xff73b3];
 const BODY_COLORS = [0x8c2417, 0x1f542e, 0xd99926, 0x598ccc, 0xd97373, 0xe6d19e, 0x267373, 0xb35226];
 const AWNING_COLORS = [0xcc1a14, 0x1a7333, 0x1f2e73, 0xf2e6cc];
 
+const CHRISTMAS_BULB_PALETTE = [
+  0xffd26a, // warm gold
+  0xff3b30, // ruby red
+  0x2ed573, // emerald
+  0x54a0ff, // ice blue
+  0xffa502, // amber orange
+] as const;
+
+const SILHOUETTE_LIGHT_PATTERN = [
+  0xfff4cc, // warm white
+  0xffecb3, // soft champagne gold
+  0xfff8de, // bright warm white
+  0xffe5a0, // warm incandescent gold
+] as const;
+
+const LIGHT_SPACING = 0.42;
+
+interface FestiveBulbLocalSample {
+  local: [number, number, number];
+  color: THREE.Color;
+}
+
+interface FestiveBulbWorldSample {
+  pos: LightPoint3;
+  color: THREE.Color;
+}
+
+/**
+ * Groups vertices of a merged FestiveBulbs_* geometry into connected bulb spheres
+ * via union-find over coincident positions + triangle edges, assigns each bulb
+ * a vibrant color from CHRISTMAS_BULB_PALETTE into a `color` BufferAttribute,
+ * and returns local-space bulb centroids + colors for crisp point-light sprites.
+ */
+function applyMultiColorFestiveBulbs(mesh: THREE.Mesh): FestiveBulbLocalSample[] {
+  const geom = mesh.geometry;
+  const pos = geom.getAttribute('position');
+  if (!pos || pos.count === 0) return [];
+
+  const n = pos.count;
+  const parent = new Int32Array(n).fill(-1);
+  const find = (x: number): number => {
+    let r = x;
+    while (parent[r] >= 0) r = parent[r];
+    let cur = x;
+    while (cur !== r) {
+      const nxt = parent[cur];
+      parent[cur] = r;
+      cur = nxt;
+    }
+    return r;
+  };
+  const union = (a: number, b: number): void => {
+    let ra = find(a);
+    let rb = find(b);
+    if (ra === rb) return;
+    if (parent[ra] > parent[rb]) {
+      const tmp = ra;
+      ra = rb;
+      rb = tmp;
+    }
+    parent[ra] += parent[rb];
+    parent[rb] = ra;
+  };
+
+  // Merge coincident/UV-seam vertices first (quantized to ~0.2mm in local space)
+  const posKeyToVert = new Map<string, number>();
+  for (let i = 0; i < n; i++) {
+    const k = `${Math.round(pos.getX(i) * 5000)}_${Math.round(pos.getY(i) * 5000)}_${Math.round(pos.getZ(i) * 5000)}`;
+    const existing = posKeyToVert.get(k);
+    if (existing !== undefined) union(i, existing);
+    else posKeyToVert.set(k, i);
+  }
+
+  // Merge triangle edges
+  const idx = geom.getIndex();
+  if (idx) {
+    const arr = idx.array;
+    for (let i = 0; i + 2 < arr.length; i += 3) {
+      union(arr[i], arr[i + 1]);
+      union(arr[i + 1], arr[i + 2]);
+    }
+  } else {
+    for (let i = 0; i + 2 < n; i += 3) {
+      union(i, i + 1);
+      union(i + 1, i + 2);
+    }
+  }
+
+  // Compute component centroids and sort spatially so neighboring bulbs alternate colors cleanly
+  interface BulbComp {
+    root: number;
+    cx: number;
+    cy: number;
+    cz: number;
+    count: number;
+  }
+  const compMap = new Map<number, BulbComp>();
+  for (let i = 0; i < n; i++) {
+    const r = find(i);
+    let c = compMap.get(r);
+    if (!c) {
+      c = { root: r, cx: 0, cy: 0, cz: 0, count: 0 };
+      compMap.set(r, c);
+    }
+    c.cx += pos.getX(i);
+    c.cy += pos.getY(i);
+    c.cz += pos.getZ(i);
+    c.count++;
+  }
+
+  const comps = [...compMap.values()];
+  for (const c of comps) {
+    c.cx /= c.count;
+    c.cy /= c.count;
+    c.cz /= c.count;
+  }
+  comps.sort((a, b) => a.cx + a.cz + a.cy * 0.35 - (b.cx + b.cz + b.cy * 0.35));
+
+  const paletteColors = CHRISTMAS_BULB_PALETTE.map((hex) => new THREE.Color(hex));
+  const rootToColor = new Map<number, THREE.Color>();
+  for (let i = 0; i < comps.length; i++) {
+    rootToColor.set(comps[i].root, paletteColors[i % paletteColors.length]);
+  }
+
+  const colors = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const col = rootToColor.get(find(i))!;
+    colors[i * 3] = col.r;
+    colors[i * 3 + 1] = col.g;
+    colors[i * 3 + 2] = col.b;
+  }
+  geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  return comps.map((c) => ({
+    local: [c.cx, c.cy, c.cz],
+    color: rootToColor.get(c.root)!,
+  }));
+}
+
+interface SlicedSample {
+  along: number;
+  x: number;
+  y: number;
+  z: number;
+}
+
+type LightPoint3 = [number, number, number];
+
+function resampleSilhouetteSegments(
+  samples: SlicedSample[],
+  spacing: number,
+  maxJumpY: number,
+  maxGapAlong: number
+): LightPoint3[][] {
+  const segs: SlicedSample[][] = [];
+  let cur: SlicedSample[] = [];
+  for (const s of samples) {
+    if (cur.length > 0) {
+      const prev = cur[cur.length - 1];
+      if (Math.abs(s.along - prev.along) > maxGapAlong || Math.abs(s.y - prev.y) > maxJumpY) {
+        if (cur.length >= 2) segs.push(cur);
+        cur = [];
+      }
+    }
+    cur.push(s);
+  }
+  if (cur.length >= 2) segs.push(cur);
+
+  const strips: LightPoint3[][] = [];
+  for (const seg of segs) {
+    const pts: LightPoint3[] = [[seg[0].x, seg[0].y, seg[0].z]];
+    let accum = 0;
+    for (let i = 1; i < seg.length; i++) {
+      const a = seg[i - 1];
+      const b = seg[i];
+      // Resample using (along, y) arc length so minor depth steps don't distort spacing
+      const da = b.along - a.along;
+      const dy = b.y - a.y;
+      const len = Math.hypot(da, dy);
+      if (len < 1e-5) continue;
+      let t = spacing - accum;
+      while (t <= len + 1e-5) {
+        const f = Math.min(1, t / len);
+        pts.push([a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f, a.z + (b.z - a.z) * f]);
+        t += spacing;
+      }
+      accum = (accum + len) % spacing;
+    }
+    if (pts.length >= 2) strips.push(pts);
+  }
+  return strips;
+}
+
+/**
+ * Extracts real roofline, gable, pediment, storefront cornice, and turret-eave light strips
+ * directly from a loaded building row's Three.js geometry in world space.
+ */
+function extractRowSilhouetteStrips(
+  root: THREE.Object3D,
+  frontAnchorX: number,
+  frontAnchorZ: number,
+  alongAxis: 'x' | 'z',
+  outX: number,
+  outZ: number
+): LightPoint3[][] {
+  root.updateMatrixWorld(true);
+
+  // Store front-band triangles in a flat array [ax,ay,az, bx,by,bz, cx,cy,cz, ...]
+  const triCoords: number[] = [];
+  const domeVerts: LightPoint3[] = [];
+  let minAlong = Infinity;
+  let maxAlong = -Infinity;
+
+  root.traverse((obj) => {
+    if (!(obj as THREE.Mesh).isMesh) return;
+    const mesh = obj as THREE.Mesh;
+    const matNames = (Array.isArray(mesh.material) ? mesh.material : [mesh.material])
+      .map((m) => (m?.name ?? '').toLowerCase())
+      .join(' ');
+    if (mesh.name.includes('Festive') || matNames.includes('festive')) return;
+
+    const pos = mesh.geometry.getAttribute('position');
+    if (!pos || pos.count === 0) return;
+
+    const m = mesh.matrixWorld.elements;
+    const m0 = m[0], m1 = m[1], m2 = m[2];
+    const m4 = m[4], m5 = m[5], m6 = m[6];
+    const m8 = m[8], m9 = m[9], m10 = m[10];
+    const m12 = m[12], m13 = m[13], m14 = m[14];
+
+    const worldPos = new Float32Array(pos.count * 3);
+    const isDome = matNames.includes('dome');
+    for (let i = 0; i < pos.count; i++) {
+      const lx = pos.getX(i);
+      const ly = pos.getY(i);
+      const lz = pos.getZ(i);
+      const wx = m0 * lx + m4 * ly + m8 * lz + m12;
+      const wy = m1 * lx + m5 * ly + m9 * lz + m13;
+      const wz = m2 * lx + m6 * ly + m10 * lz + m14;
+      worldPos[i * 3] = wx;
+      worldPos[i * 3 + 1] = wy;
+      worldPos[i * 3 + 2] = wz;
+      const al = alongAxis === 'x' ? wx : wz;
+      if (al < minAlong) minAlong = al;
+      if (al > maxAlong) maxAlong = al;
+      if (isDome) domeVerts.push([wx, wy, wz]);
+    }
+
+    const idx = mesh.geometry.getIndex();
+    const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(pos.count / 3);
+    const idxArr = idx ? idx.array : null;
+    for (let t = 0; t < triCount; t++) {
+      const i0 = idxArr ? idxArr[t * 3] : t * 3;
+      const i1 = idxArr ? idxArr[t * 3 + 1] : t * 3 + 1;
+      const i2 = idxArr ? idxArr[t * 3 + 2] : t * 3 + 2;
+
+      const ax = worldPos[i0 * 3], ay = worldPos[i0 * 3 + 1], az = worldPos[i0 * 3 + 2];
+      const bx = worldPos[i1 * 3], by = worldPos[i1 * 3 + 1], bz = worldPos[i1 * 3 + 2];
+      const cx = worldPos[i2 * 3], cy = worldPos[i2 * 3 + 1], cz = worldPos[i2 * 3 + 2];
+
+      const d0 = (ax - frontAnchorX) * outX + (az - frontAnchorZ) * outZ;
+      const d1 = (bx - frontAnchorX) * outX + (bz - frontAnchorZ) * outZ;
+      const d2 = (cx - frontAnchorX) * outX + (cz - frontAnchorZ) * outZ;
+      if (Math.min(d0, d1, d2) > 0.55 || Math.max(d0, d1, d2) < -1.35) continue;
+
+      triCoords.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+    }
+  });
+
+  if (!Number.isFinite(minAlong) || triCoords.length === 0) return [];
+
+  // Slice front-band triangles every 0.20m along the street axis
+  const roofRaw: SlicedSample[] = [];
+
+  for (let al = minAlong + 0.05; al <= maxAlong - 0.05; al += 0.2) {
+    let bestRoofY = -Infinity;
+    let bestRoof: SlicedSample | null = null;
+
+    for (let k = 0; k < triCoords.length; k += 9) {
+      const ax = triCoords[k], ay = triCoords[k + 1], az = triCoords[k + 2];
+      const bx = triCoords[k + 3], by = triCoords[k + 4], bz = triCoords[k + 5];
+      const cx = triCoords[k + 6], cy = triCoords[k + 7], cz = triCoords[k + 8];
+
+      const a0 = alongAxis === 'x' ? ax : az;
+      const a1 = alongAxis === 'x' ? bx : bz;
+      const a2 = alongAxis === 'x' ? cx : cz;
+      if (al < Math.min(a0, a1, a2) - 1e-4 || al > Math.max(a0, a1, a2) + 1e-4) continue;
+
+      for (let e = 0; e < 3; e++) {
+        const px = e === 0 ? ax : e === 1 ? bx : cx;
+        const py = e === 0 ? ay : e === 1 ? by : cy;
+        const pz = e === 0 ? az : e === 1 ? bz : cz;
+        const pa = e === 0 ? a0 : e === 1 ? a1 : a2;
+
+        const qx = e === 0 ? bx : e === 1 ? cx : ax;
+        const qy = e === 0 ? by : e === 1 ? cy : ay;
+        const qz = e === 0 ? bz : e === 1 ? cz : az;
+        const qa = e === 0 ? a1 : e === 1 ? a2 : a0;
+
+        const da = qa - pa;
+        if (Math.abs(da) < 1e-6) continue;
+        const u = (al - pa) / da;
+        if (u < -1e-4 || u > 1 + 1e-4) continue;
+        const uc = u < 0 ? 0 : u > 1 ? 1 : u;
+
+        const wx = px + (qx - px) * uc;
+        const wy = py + (qy - py) * uc;
+        const wz = pz + (qz - pz) * uc;
+        const depth = (wx - frontAnchorX) * outX + (wz - frontAnchorZ) * outZ;
+
+        if (depth >= -1.25 && depth <= 0.48 && wy >= 4.5 && wy > bestRoofY) {
+          bestRoofY = wy;
+          bestRoof = { along: al, x: wx - outX * 0.1, y: wy + 0.06, z: wz - outZ * 0.1 };
+        }
+      }
+    }
+
+    if (bestRoof) roofRaw.push(bestRoof);
+  }
+
+  // Light 3-point median Y filter to clean single-slice spikes while keeping real gables/steps
+  const roofSmoothed: SlicedSample[] = roofRaw.map((s, idx) => {
+    if (idx === 0 || idx === roofRaw.length - 1) return s;
+    const prev = roofRaw[idx - 1];
+    const next = roofRaw[idx + 1];
+    if (Math.abs(s.along - prev.along) > 0.35 || Math.abs(next.along - s.along) > 0.35) return s;
+    const ys = [prev.y, s.y, next.y].sort((a, b) => a - b);
+    return { along: s.along, x: s.x, y: ys[1], z: s.z };
+  });
+
+  const strips: LightPoint3[][] = [
+    ...resampleSilhouetteSegments(roofSmoothed, LIGHT_SPACING, 0.75, 0.55),
+  ];
+
+  const pushVerticalDropStrip = (x: number, yTop: number, yBottom: number, z: number): void => {
+    if (yTop - yBottom < LIGHT_SPACING * 1.5) return;
+    const pts: LightPoint3[] = [];
+    for (let y = yTop; y >= yBottom - 1e-4; y -= LIGHT_SPACING) {
+      pts.push([x, y, z]);
+    }
+    if (pts.length >= 2) strips.push(pts);
+  };
+
+  // Vertical string lights along roof height steps and outer building corners
+  for (let i = 1; i < roofSmoothed.length; i++) {
+    const prev = roofSmoothed[i - 1];
+    const cur = roofSmoothed[i];
+    if (Math.abs(cur.along - prev.along) <= 0.55 && Math.abs(cur.y - prev.y) > 0.75) {
+      const taller = cur.y >= prev.y ? cur : prev;
+      pushVerticalDropStrip(taller.x, Math.max(prev.y, cur.y), Math.min(prev.y, cur.y), taller.z);
+    }
+  }
+  if (roofSmoothed.length >= 2) {
+    for (const endPt of [roofSmoothed[0], roofSmoothed[roofSmoothed.length - 1]]) {
+      if (endPt.y > 3.9) {
+        pushVerticalDropStrip(endPt.x, endPt.y, 3.6, endPt.z);
+      }
+    }
+  }
+
+  // Cluster /mat/dome vertices (corner turrets) and add arena-facing circular eave rings
+  if (domeVerts.length > 0) {
+    const clusters: LightPoint3[][] = [];
+    for (const dv of domeVerts) {
+      let target: LightPoint3[] | null = null;
+      for (const cl of clusters) {
+        const dx = dv[0] - cl[0][0];
+        const dz = dv[2] - cl[0][2];
+        if (dx * dx + dz * dz < 16) {
+          target = cl;
+          break;
+        }
+      }
+      if (target) target.push(dv);
+      else clusters.push([dv]);
+    }
+
+    for (const cl of clusters) {
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (const [x, y, z] of cl) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (z < minZ) minZ = z;
+        if (z > maxZ) maxZ = z;
+      }
+      const cx = (minX + maxX) * 0.5;
+      const cz = (minZ + maxZ) * 0.5;
+      const radius = Math.max(0.5, (maxX - minX + (maxZ - minZ)) * 0.25) + 0.06;
+      const ringY = minY + 0.05;
+      // Arena-facing angle from turret center toward origin (0, 0)
+      const arenaAng = Math.atan2(-cz, -cx);
+      const halfArc = Math.PI * 0.62;
+      const steps = Math.max(6, Math.round((2 * halfArc * radius) / LIGHT_SPACING));
+      const arcPts: LightPoint3[] = [];
+      for (let i = 0; i <= steps; i++) {
+        const ang = arenaAng - halfArc + (2 * halfArc * i) / steps;
+        arcPts.push([cx + Math.cos(ang) * radius, ringY, cz + Math.sin(ang) * radius]);
+      }
+      strips.push(arcPts);
+    }
+  }
+
+  return strips;
+}
+
+function createChristmasSilhouetteLights(
+  strips: LightPoint3[][],
+  wreathBulbPoints: FestiveBulbWorldSample[],
+  bank: TownMaterialBank
+): THREE.Points {
+  let totalPts = wreathBulbPoints.length;
+  for (const s of strips) totalPts += s.length;
+
+  const positions = new Float32Array(totalPts * 3);
+  const colors = new Float32Array(totalPts * 3);
+  const phases = new Float32Array(totalPts);
+  const patternColors = SILHOUETTE_LIGHT_PATTERN.map((hex) => new THREE.Color(hex));
+
+  let idx = 0;
+  for (let sIdx = 0; sIdx < strips.length; sIdx++) {
+    const strip = strips[sIdx];
+    const colorOffset = sIdx % patternColors.length;
+    for (let i = 0; i < strip.length; i++) {
+      const pt = strip[i];
+      positions[idx * 3] = pt[0];
+      positions[idx * 3 + 1] = pt[1];
+      positions[idx * 3 + 2] = pt[2];
+
+      const col = patternColors[(i + colorOffset) % patternColors.length];
+      colors[idx * 3] = col.r;
+      colors[idx * 3 + 1] = col.g;
+      colors[idx * 3 + 2] = col.b;
+
+      // Golden-ratio quasi-random phase in [0, 1) for organic twinkle
+      phases[idx] = (idx * 0.61803398875 + sIdx * 0.173) % 1.0;
+      idx++;
+    }
+  }
+
+  for (let wIdx = 0; wIdx < wreathBulbPoints.length; wIdx++) {
+    const wb = wreathBulbPoints[wIdx];
+    positions[idx * 3] = wb.pos[0];
+    positions[idx * 3 + 1] = wb.pos[1];
+    positions[idx * 3 + 2] = wb.pos[2];
+
+    colors[idx * 3] = wb.color.r;
+    colors[idx * 3 + 1] = wb.color.g;
+    colors[idx * 3 + 2] = wb.color.b;
+
+    phases[idx] = (idx * 0.61803398875 + wIdx * 0.271) % 1.0;
+    idx++;
+  }
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geom.setAttribute('aColor', new THREE.BufferAttribute(colors, 3));
+  geom.setAttribute('aPhase', new THREE.BufferAttribute(phases, 1));
+
+  const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+  const mat = new THREE.ShaderMaterial({
+    name: 'mat_christmas_silhouette_lights',
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    toneMapped: false,
+    uniforms: {
+      uGlow: bank.windowGlowUniform,
+      uTime: bank.christmasTimeUniform,
+      uPixelRatio: { value: dpr },
+    },
+    vertexShader: `
+      attribute vec3 aColor;
+      attribute float aPhase;
+      uniform float uGlow;
+      uniform float uTime;
+      uniform float uPixelRatio;
+      varying vec3 vColor;
+      varying float vTwinkle;
+      varying float vGlowAlpha;
+
+      void main() {
+        vColor = aColor;
+        float activeGlow = smoothstep(0.32, 0.85, uGlow);
+        vGlowAlpha = activeGlow;
+
+        float speed = 2.0 + 0.85 * fract(aPhase * 1.73);
+        float wave = 0.5 + 0.5 * sin(uTime * speed + aPhase * 6.2831853);
+        vTwinkle = 0.88 + 0.16 * wave * wave;
+
+        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * mvPosition;
+        float dist = max(-mvPosition.z, 1.0);
+        float baseSize = mix(0.0, 20.0, activeGlow);
+        float px = (baseSize * uPixelRatio * (26.0 / dist)) * (0.94 + 0.10 * wave);
+        gl_PointSize = activeGlow > 0.001 ? clamp(px, 6.0 * uPixelRatio, 16.0 * uPixelRatio) : 0.0;
+      }
+    `,
+    fragmentShader: `
+      varying vec3 vColor;
+      varying float vTwinkle;
+      varying float vGlowAlpha;
+
+      void main() {
+        if (vGlowAlpha <= 0.001) discard;
+        vec2 uv = gl_PointCoord - 0.5;
+        float d = length(uv) * 2.0;
+        if (d > 1.0) discard;
+
+        float bulb = smoothstep(0.36, 0.12, d);
+        float halo = pow(1.0 - d, 2.8) * 0.52;
+        float hot = exp(-d * d * 26.0) * 0.65;
+        vec3 col = (vColor * (bulb * 0.95 + halo) + vec3(1.0, 0.97, 0.88) * hot) * vTwinkle * vGlowAlpha;
+        float alpha = clamp((bulb + halo) * vGlowAlpha, 0.0, 1.0);
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+  });
+
+  const points = new THREE.Points(geom, mat);
+  points.name = 'ChristmasSilhouetteLights';
+  points.frustumCulled = false;
+  return points;
+}
+
 export interface TownBuildResult {
   group: THREE.Group;
   townSnowUniforms: SnowShaderUniforms;
@@ -222,12 +746,27 @@ export async function buildTownScene(
   });
   const festiveBulbsMat = new THREE.MeshStandardMaterial({
     name: 'mat_festive_bulbs',
-    color: 0xffebb0,
-    emissive: new THREE.Color(0xffd97a),
+    color: 0xffffff,
+    vertexColors: true,
+    emissive: new THREE.Color(0xffffff),
     emissiveIntensity: 0.55 + bank.windowGlowUniform.value * 1.4,
     roughness: 0.25,
     metalness: 0.0,
   });
+  festiveBulbsMat.customProgramCacheKey = () => 'festive_bulbs_vc_v1';
+  festiveBulbsMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uBulbGlow = bank.windowGlowUniform;
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uBulbGlow;')
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+#ifdef USE_COLOR
+  float bulbNight = smoothstep(0.22, 0.72, uBulbGlow);
+  totalEmissiveRadiance *= vColor * (0.04 + 0.96 * bulbNight);
+#endif`
+      );
+  };
   bank.uvBuildingMaterials.push(festiveBulbsMat);
 
   const rowPlacements: Array<{
@@ -237,17 +776,27 @@ export async function buildTownScene(
     rotY: number;
     castShadow: boolean;
     uvKey?: 'west' | 'east' | 'north';
+    alongAxis: 'x' | 'z';
+    outX: number;
+    outZ: number;
+    frontAnchorX: number;
+    frontAnchorZ: number;
     fp: [number, number, number, number];
   }> = [
-    { file: 'row_west_uv.glb', x: -TOWN.FRONT, z: 0, rotY: -Math.PI * 0.5, castShadow: true, uvKey: 'west', fp: [-31.5, -TOWN.FRONT, -13.1, 13.9] },
-    { file: 'row_east_uv.glb', x: TOWN.FRONT, z: 0, rotY: Math.PI * 0.5, castShadow: true, uvKey: 'east', fp: [TOWN.FRONT, 31.5, -13.1, 13.9] },
-    { file: 'row_north_uv.glb', x: 0, z: TOWN.FRONT, rotY: 0, castShadow: true, uvKey: 'north', fp: [-13.1, 13.1, TOWN.FRONT, 31.0] },
+    { file: 'row_west_uv.glb', x: -TOWN.FRONT, z: 0, rotY: -Math.PI * 0.5, castShadow: true, uvKey: 'west', alongAxis: 'z', outX: -1, outZ: 0, frontAnchorX: -TOWN.FRONT, frontAnchorZ: 0, fp: [-31.5, -TOWN.FRONT, -13.1, 13.9] },
+    { file: 'row_east_uv.glb', x: TOWN.FRONT, z: 0, rotY: Math.PI * 0.5, castShadow: true, uvKey: 'east', alongAxis: 'z', outX: 1, outZ: 0, frontAnchorX: TOWN.FRONT, frontAnchorZ: 0, fp: [TOWN.FRONT, 31.5, -13.1, 13.9] },
+    { file: 'row_north_uv.glb', x: 0, z: TOWN.FRONT, rotY: 0, castShadow: true, uvKey: 'north', alongAxis: 'x', outX: 0, outZ: 1, frontAnchorX: 0, frontAnchorZ: TOWN.FRONT, fp: [-13.1, 13.1, TOWN.FRONT, 31.0] },
     {
       file: 'row_ncorner_v.glb',
       x: TOWN.NORTH_CORNER_X,
       z: TOWN.FRONT,
       rotY: 0,
       castShadow: false,
+      alongAxis: 'x',
+      outX: 0,
+      outZ: 1,
+      frontAnchorX: TOWN.NORTH_CORNER_X,
+      frontAnchorZ: TOWN.FRONT,
       fp: [TOWN.NORTH_CORNER_X - 19.7, TOWN.NORTH_CORNER_X + 20.5, TOWN.FRONT, 31.0],
     },
     {
@@ -256,12 +805,17 @@ export async function buildTownScene(
       z: TOWN.FRONT,
       rotY: 0,
       castShadow: false,
+      alongAxis: 'x',
+      outX: 0,
+      outZ: 1,
+      frontAnchorX: -TOWN.NORTH_CORNER_X,
+      frontAnchorZ: TOWN.FRONT,
       fp: [-TOWN.NORTH_CORNER_X - 20.5, -TOWN.NORTH_CORNER_X + 20.5, TOWN.FRONT, 31.0],
     },
   ];
 
   const footprints: Array<[number, number, number, number]> = [];
-  await Promise.all(
+  const rowResults = await Promise.all(
     rowPlacements.map(async (p) => {
       const bldFile = useMobileLods ? p.file.replace('.glb', '_lod.glb') : p.file;
       let gltf: Awaited<ReturnType<typeof loader.loadAsync>>;
@@ -298,6 +852,7 @@ export async function buildTownScene(
       root.name = `Proc_${p.file}`;
       root.position.set(p.x, 0, p.z);
       root.rotation.y = p.rotY;
+      const bulbMeshes: Array<{ mesh: THREE.Mesh; samples: FestiveBulbLocalSample[] }> = [];
       root.traverse((obj) => {
         if ((obj as THREE.Mesh).isMesh) {
           const mesh = obj as THREE.Mesh;
@@ -312,6 +867,8 @@ export async function buildTownScene(
               mesh.castShadow = p.castShadow;
               mesh.receiveShadow = true;
             } else if (matName.includes('festive_bulbs')) {
+              const samples = applyMultiColorFestiveBulbs(mesh);
+              bulbMeshes.push({ mesh, samples });
               mesh.material = festiveBulbsMat;
               mesh.castShadow = false;
               mesh.receiveShadow = false;
@@ -328,9 +885,31 @@ export async function buildTownScene(
         }
       });
       group.add(root);
+      root.updateMatrixWorld(true);
+      const wreathBulbs: FestiveBulbWorldSample[] = [];
+      const tmpBulbVec = new THREE.Vector3();
+      for (const bm of bulbMeshes) {
+        for (const s of bm.samples) {
+          tmpBulbVec.set(s.local[0], s.local[1], s.local[2]).applyMatrix4(bm.mesh.matrixWorld);
+          wreathBulbs.push({
+            pos: [
+              tmpBulbVec.x - p.outX * 0.05,
+              tmpBulbVec.y + 0.02,
+              tmpBulbVec.z - p.outZ * 0.05,
+            ],
+            color: s.color,
+          });
+        }
+      }
       footprints.push(p.fp);
+      return {
+        strips: extractRowSilhouetteStrips(root, p.frontAnchorX, p.frontAnchorZ, p.alongAxis, p.outX, p.outZ),
+        wreathBulbs,
+      };
     })
   );
+  const silhouetteStrips: LightPoint3[][] = rowResults.flatMap((r) => r.strips);
+  const wreathBulbPoints: FestiveBulbWorldSample[] = rowResults.flatMap((r) => r.wreathBulbs);
 
   // 3) Outer Snowy Lots + Town Props + Corner Fences + South/Side Blockout Shops + Pines
   onProgress?.('Dressing lamps, fences & pines…', 0.72);
@@ -543,5 +1122,6 @@ export async function buildTownScene(
   }
 
   batcher.buildInto(group);
+  group.add(createChristmasSilhouetteLights(silhouetteStrips, wreathBulbPoints, bank));
   return { group, townSnowUniforms };
 }

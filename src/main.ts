@@ -13,7 +13,7 @@ import { LobbyBar } from './ui/lobbyBar';
 import { SnowFieldMesh } from './render/snowFieldMesh';
 import { loadTownMaterials } from './render/townMaterials';
 import { buildTownScene } from './render/townScene';
-import { TimeOfDayRig, GraphicsQuality } from './render/timeOfDay';
+import { advanceMenuTod, GraphicsQuality, stepTodSmooth, TimeOfDayRig, wrapTodClock } from './render/timeOfDay';
 import { SnowfallParticles } from './render/snowfall';
 import { MayaCameraController } from './render/mayaCamera';
 import { KidRig, loadKidTemplate } from './render/kidRig';
@@ -343,6 +343,7 @@ async function main(): Promise<void> {
     onFirstInteraction: () => sfx.unlock(),
   });
   inputMgr.coopMode = initialCoop;
+  inputMgr.setAimRelativeMove(settings.aimRelativeMove);
   inputMgr.enabled = currentToolMode === 'play';
 
   // Sculpt mode raycast
@@ -462,6 +463,11 @@ async function main(): Promise<void> {
     }
     manualTodOverride = false;
     world.resetAll();
+    if (world.mode === 'story' || world.mode === 'versus') {
+      lastAutoTod = 0;
+      tod.setClock(0);
+      lightingPanel.syncFromModel();
+    }
     snowMesh.decals.clear();
     snowMesh.sync();
     syncKidRigs();
@@ -534,6 +540,22 @@ async function main(): Promise<void> {
       lobbyBar.sync(false, null, null, 0, world.mode === 'menu');
     }
   };
+  online.onPhaseChange = (phase, prevPhase) => {
+    if (phase === 'lobby' || phase === 'playing') {
+      snowMesh.decals.clear();
+      if (phase === 'playing' && prevPhase === 'lobby' && !manualTodOverride) {
+        lastAutoTod = 0;
+        tod.setClock(0);
+        lightingPanel.syncFromModel();
+      }
+    }
+  };
+  online.onReturnToMenu = () => {
+    snowMesh.decals.clear();
+    onlineMenuWasThrowHeld = false;
+    sfx.updateBoulderRoll(false, 0, false);
+    manualTodOverride = false;
+  };
 
   const lightingPanel = new LightingPanel(hudRoot, tod, [snowMesh.uniforms, town.townSnowUniforms]);
   lightingPanel.setCollapsed(true);
@@ -573,6 +595,12 @@ async function main(): Promise<void> {
     onSnowfallChange: (enabled) => {
       settings.snowfall = enabled;
       snowfall.setEnabled(enabled);
+      saveSettings(settings);
+      settingsModal.syncFromState(settings);
+    },
+    onAimRelativeMoveChange: (enabled) => {
+      settings.aimRelativeMove = enabled;
+      inputMgr.setAimRelativeMove(enabled);
       saveSettings(settings);
       settingsModal.syncFromState(settings);
     },
@@ -701,6 +729,11 @@ async function main(): Promise<void> {
     startMode: (m: GameMode) => {
       manualTodOverride = false;
       world.startMode(m, true);
+      if (m === 'story' || m === 'versus') {
+        lastAutoTod = 0;
+        tod.setClock(0);
+        lightingPanel.syncFromModel();
+      }
       snowMesh.decals.clear();
       snowMesh.sync();
       syncKidRigs();
@@ -781,23 +814,6 @@ async function main(): Promise<void> {
   let fpsAccum = 0;
   let fpsFrames = 0;
   let lastAutoTod = tod.getClock();
-  const advanceAutoTodForward = (targetTod: number, dt: number, speed: number): void => {
-    const targetWrapped = ((targetTod % 3) + 3) % 3;
-    const forwardDelta = (((targetWrapped - lastAutoTod) % 3) + 3) % 3;
-    if (forwardDelta > 2.95) return;
-    if (forwardDelta <= 0.002) {
-      if (Math.abs(targetWrapped - lastAutoTod) > 0.0001) {
-        lastAutoTod = targetWrapped;
-        tod.setClock(lastAutoTod);
-        lightingPanel.syncFromModel();
-      }
-      return;
-    }
-    const step = dt * speed;
-    lastAutoTod = step >= forwardDelta ? targetWrapped : (((lastAutoTod + step) % 3) + 3) % 3;
-    tod.setClock(lastAutoTod);
-    lightingPanel.syncFromModel();
-  };
   const menuSunDir = new THREE.Vector3();
 
   const tick = (now: number): void => {
@@ -843,8 +859,10 @@ async function main(): Promise<void> {
       dispatchSimEvents(online.drainEvents());
 
       if (!manualTodOverride) {
-        const todSpeed = snap.phase === 'playing' ? 0.22 : 0.48;
-        advanceAutoTodForward(snap.tod, dt, todSpeed);
+        const todSpeed = snap.phase === 'playing' ? 0.35 : 0.65;
+        lastAutoTod = stepTodSmooth(lastAutoTod, snap.tod, dt, todSpeed);
+        tod.setClock(lastAutoTod);
+        lightingPanel.syncFromModel();
       } else {
         lastAutoTod = tod.getClock();
       }
@@ -904,6 +922,11 @@ async function main(): Promise<void> {
       snowMesh.sync();
 
       if (localFighter) {
+        const rollNorm = localFighter.rolling
+          ? Math.max(0, Math.min(1, (localFighter.rollRadius - localFighter.minRollRadius) / (localFighter.maxRollRadius - localFighter.minRollRadius)))
+          : 0;
+        const isFullBoulder = Boolean(localFighter.rolling && localFighter.rollRadius >= 0.62);
+        sfx.updateBoulderRoll(Boolean(localFighter.rolling && !localFighter.knockedOut), rollNorm, isFullBoulder);
         inputMgr.setTouchContext({
           inMenu: inLobby,
           hoveredMenu: Boolean(hoveredWord),
@@ -914,6 +937,8 @@ async function main(): Promise<void> {
           muted: sfx.muted,
           fullscreen: isDocFullscreen(),
         });
+      } else {
+        sfx.updateBoulderRoll(false, 0, false);
       }
       lobbyBar.sync(true, snap, online.localPlayerId, online.pingMs, false);
       gameHud.syncOnline(snap, tod.getClock(), inputMgr.isTouchActive(), localFid, hoveredWord, online.isHost);
@@ -940,12 +965,25 @@ async function main(): Promise<void> {
           snowMesh.decals.clear();
           snowMesh.sync();
           syncKidRigs();
+          if (prevMode === 'menu' && (world.mode === 'story' || world.mode === 'versus') && !manualTodOverride) {
+            lastAutoTod = 0;
+            tod.setClock(0);
+            lightingPanel.syncFromModel();
+          }
         }
 
         // Smooth forward TOD progression (Day -> Evening -> Night -> Dawn -> Day)
         if (!manualTodOverride) {
-          const todSpeed = world.matchPhase === 'playing' ? 0.22 : 0.48;
-          advanceAutoTodForward(world.desiredTodClock, dt, todSpeed);
+          if (world.mode === 'menu') {
+            lastAutoTod = advanceMenuTod(lastAutoTod, dt);
+            tod.setClock(lastAutoTod);
+            lightingPanel.syncFromModel();
+          } else {
+            const todSpeed = world.matchPhase === 'playing' ? 0.35 : 0.65;
+            lastAutoTod = stepTodSmooth(lastAutoTod, world.desiredTodClock, dt, todSpeed);
+            tod.setClock(lastAutoTod);
+            lightingPanel.syncFromModel();
+          }
         } else {
           lastAutoTod = tod.getClock();
         }
@@ -969,6 +1007,15 @@ async function main(): Promise<void> {
       }
 
       const p1 = world.getFighter('p1');
+      if (p1 && !isPausedOffline) {
+        const rollNorm = p1.rolling
+          ? Math.max(0, Math.min(1, (p1.rollRadius - p1.minRollRadius) / (p1.maxRollRadius - p1.minRollRadius)))
+          : 0;
+        const isFullBoulder = Boolean(p1.rolling && p1.rollRadius >= 0.62);
+        sfx.updateBoulderRoll(Boolean(p1.rolling && !p1.knockedOut), rollNorm, isFullBoulder);
+      } else {
+        sfx.updateBoulderRoll(false, 0, false);
+      }
       if (p1) {
         inputMgr.setTouchContext({
           inMenu: world.mode === 'menu',
@@ -984,6 +1031,19 @@ async function main(): Promise<void> {
       gameHud.syncWorld(world, tod.getClock(), inputMgr.isTouchActive());
       gameHud.updatePadBadge(inputMgr.getConnectedGamepadCount(), inputMgr.getInputMode(), world.coopMode);
     }
+
+    bank.christmasTimeUniform.value += dt;
+    const curClock = wrapTodClock(tod.getClock());
+    let nightFactor = 0;
+    if (curClock >= 0.4 && curClock < 1.2) {
+      nightFactor = THREE.MathUtils.smoothstep(curClock, 0.4, 1.2) * 0.65;
+    } else if (curClock >= 1.2 && curClock < 2.35) {
+      nightFactor = 0.65 + THREE.MathUtils.smoothstep(curClock, 1.2, 1.7) * 0.35;
+    } else if (curClock >= 2.35) {
+      nightFactor = 1.0 - THREE.MathUtils.smoothstep(curClock, 2.35, 2.95);
+    }
+    const headlightGlow = nightFactor > 0.05 ? 0.35 + nightFactor * 0.65 : 0;
+    trafficRenderer.setLighting(headlightGlow, nightFactor, dt);
 
     tod.render();
 

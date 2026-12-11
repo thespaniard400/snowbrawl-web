@@ -64,6 +64,11 @@ export class InputManager {
   private p1GamepadMode = false;
   private p1LastAimStickTime = -10;
   private p2LastAimStickTime = -10;
+  private aimRelativeMove = false;
+  private aimTargetX = 0;
+  private aimTargetZ = 0;
+  private aimDist = 0;
+  private hasAimTarget = false;
 
   private readonly raycaster = new THREE.Raycaster();
   private readonly ndc = new THREE.Vector2();
@@ -108,6 +113,22 @@ export class InputManager {
 
   setTouchContext(ctx: TouchContext): void {
     this.touchControls.setContext(ctx);
+  }
+
+  setAimRelativeMove(enabled: boolean): void {
+    this.aimRelativeMove = enabled;
+  }
+
+  isAimRelativeMove(): boolean {
+    return this.aimRelativeMove;
+  }
+
+  getAimTarget(): { x: number; z: number; dist: number } | null {
+    return this.hasAimTarget ? { x: this.aimTargetX, z: this.aimTargetZ, dist: this.aimDist } : null;
+  }
+
+  getAimDist(): number {
+    return this.aimDist;
   }
 
   clearTransientInputs(): void {
@@ -232,19 +253,6 @@ export class InputManager {
       if (e.button === 2) this.rmbDown = true;
     });
 
-    window.addEventListener('mousedown', (e) => {
-      if (performance.now() * 0.001 - this.lastTouchEventAt < 0.7) return;
-      notifyInteract();
-      if (e.button === 0 && this.rmbDown && this.enabled && !this.mayaCam.isNavigating() && !e.altKey) {
-        this.mouseClientX = e.clientX;
-        this.mouseClientY = e.clientY;
-        this.hasMousePos = true;
-        this.inputMode = 'kbm';
-        this.p1GamepadMode = false;
-        this.lmbDown = true;
-      }
-    });
-
     window.addEventListener('mouseup', (e) => {
       if (e.button === 0) this.lmbDown = false;
       if (e.button === 2) this.rmbDown = false;
@@ -329,21 +337,45 @@ export class InputManager {
     this.camRight.crossVectors(this.camFwd, this.up).normalize();
   }
 
-  private raycastClientToAimYaw(clientX: number, clientY: number, fighter: FighterSim): number | null {
+  private raycastClientToAimTarget(
+    clientX: number,
+    clientY: number,
+    fighter: FighterSim
+  ): { yaw: number | null; x: number; z: number; dist: number } | null {
     const rect = this.domElement.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
     this.ndc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
     this.ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     this.raycaster.setFromCamera(this.ndc, this.camera);
-    this.aimPlane.constant = -fighter.y;
+    // Intersect at throw-origin / aim-line plane height (chest height ~1.28 m above feet) to eliminate screen parallax
+    this.aimPlane.constant = -(fighter.y + 1.28);
     if (this.raycaster.ray.intersectPlane(this.aimPlane, this.aimHit)) {
       const dx = this.aimHit.x - fighter.x;
       const dz = this.aimHit.z - fighter.z;
-      if (dx * dx + dz * dz > 0.09) {
-        return Math.atan2(dx, dz);
-      }
+      const dist = Math.hypot(dx, dz);
+      return {
+        yaw: dx * dx + dz * dz > 0.09 ? Math.atan2(dx, dz) : null,
+        x: this.aimHit.x,
+        z: this.aimHit.z,
+        dist,
+      };
     }
     return null;
+  }
+
+  private computeMoveVector(forward: number, right: number, aimYaw: number): [number, number] {
+    if (!this.aimRelativeMove) {
+      return [
+        this.camFwd.x * forward + this.camRight.x * right,
+        this.camFwd.z * forward + this.camRight.z * right,
+      ];
+    }
+    const fwdX = Math.sin(aimYaw);
+    const fwdZ = Math.cos(aimYaw);
+    // Screen/body right = fwd x up = (-fwdZ, 0, fwdX)
+    const rightX = -fwdZ;
+    const rightZ = fwdX;
+    return [fwdX * forward + rightX * right, fwdZ * forward + rightZ * right];
   }
 
   private sampleKeyboardMouse(fighter: FighterSim): FighterInput {
@@ -355,8 +387,30 @@ export class InputManager {
     if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) right += 1;
     if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) right -= 1;
 
-    out.moveX = this.camFwd.x * forward + this.camRight.x * right;
-    out.moveZ = this.camFwd.z * forward + this.camRight.z * right;
+    if (this.hasMousePos) {
+      const target = this.raycastClientToAimTarget(this.mouseClientX, this.mouseClientY, fighter);
+      if (target) {
+        if (target.yaw !== null) {
+          out.aimYaw = target.yaw;
+        }
+        out.hasAim = true;
+        out.aimTargetX = target.x;
+        out.aimTargetZ = target.z;
+        out.aimDist = target.dist;
+        this.aimTargetX = target.x;
+        this.aimTargetZ = target.z;
+        this.aimDist = target.dist;
+        this.hasAimTarget = true;
+      } else {
+        this.hasAimTarget = false;
+      }
+    } else {
+      this.hasAimTarget = false;
+    }
+
+    const [mx, mz] = this.computeMoveVector(forward, right, out.aimYaw);
+    out.moveX = mx;
+    out.moveZ = mz;
     out.turnInput = right;
     out.jumpPressed = this.keys.has('Space');
     out.throwHeld = this.lmbDown;
@@ -364,21 +418,11 @@ export class InputManager {
     out.packHeld = this.keys.has('KeyQ');
     out.buildHeld = this.keys.has('KeyE');
 
-    if (this.hasMousePos) {
-      const yaw = this.raycastClientToAimYaw(this.mouseClientX, this.mouseClientY, fighter);
-      if (yaw !== null) {
-        out.aimYaw = yaw;
-        out.hasAim = true;
-      }
-    }
-
     return out;
   }
 
   private sampleTouch(fighter: FighterSim, touch: TouchSample, nowSec: number): FighterInput {
     const out = createIdleInput(fighter.aimYaw);
-    out.moveX = this.camFwd.x * touch.forward + this.camRight.x * touch.right;
-    out.moveZ = this.camFwd.z * touch.forward + this.camRight.z * touch.right;
     out.turnInput = touch.right;
     out.jumpPressed = touch.jumpPressed || touch.jumpHeld;
     out.throwHeld = touch.throwHeld;
@@ -394,16 +438,34 @@ export class InputManager {
         out.hasAim = true;
       }
       this.lastCanvasTouchAimAt = -10;
-    } else if (Math.hypot(touch.forward, touch.right) > 0.2) {
+      this.hasAimTarget = false;
+    } else if (nowSec - this.lastCanvasTouchAimAt < 0.45 && Math.hypot(touch.forward, touch.right) <= 0.2) {
+      const target = this.raycastClientToAimTarget(this.touchAimClientX, this.touchAimClientY, fighter);
+      if (target) {
+        if (target.yaw !== null) {
+          out.aimYaw = target.yaw;
+        }
+        out.hasAim = true;
+        out.aimTargetX = target.x;
+        out.aimTargetZ = target.z;
+        out.aimDist = target.dist;
+        this.aimTargetX = target.x;
+        this.aimTargetZ = target.z;
+        this.aimDist = target.dist;
+        this.hasAimTarget = true;
+      }
+    } else {
+      this.hasAimTarget = false;
+    }
+
+    const [mx, mz] = this.computeMoveVector(touch.forward, touch.right, out.hasAim ? out.aimYaw : fighter.aimYaw);
+    out.moveX = mx;
+    out.moveZ = mz;
+
+    if (!this.aimRelativeMove && !touch.hasAimDrag && Math.hypot(touch.forward, touch.right) > 0.2) {
       out.aimYaw = Math.atan2(out.moveX, out.moveZ);
       out.hasAim = true;
       this.lastCanvasTouchAimAt = -10;
-    } else if (nowSec - this.lastCanvasTouchAimAt < 0.45) {
-      const yaw = this.raycastClientToAimYaw(this.touchAimClientX, this.touchAimClientY, fighter);
-      if (yaw !== null) {
-        out.aimYaw = yaw;
-        out.hasAim = true;
-      }
     }
 
     return out;
@@ -414,8 +476,6 @@ export class InputManager {
     const [lsX, lsNegY] = applyDeadZone(pad.axes[0] ?? 0, -(pad.axes[1] ?? 0), 0.2);
     const [rsX, rsNegY] = applyDeadZone(pad.axes[2] ?? 0, -(pad.axes[3] ?? 0), 0.3);
 
-    out.moveX = this.camFwd.x * lsNegY + this.camRight.x * lsX;
-    out.moveZ = this.camFwd.z * lsNegY + this.camRight.z * lsX;
     out.turnInput = lsX;
 
     const btn = (idx: number): boolean => Boolean(pad.buttons[idx]?.pressed || (pad.buttons[idx]?.value ?? 0) > 0.35);
@@ -437,7 +497,13 @@ export class InputManager {
         out.aimYaw = Math.atan2(ax, az);
         out.hasAim = true;
       }
-    } else {
+    }
+
+    const [mx, mz] = this.computeMoveVector(lsNegY, lsX, rsMag > 0.05 ? out.aimYaw : fighter.aimYaw);
+    out.moveX = mx;
+    out.moveZ = mz;
+
+    if (!this.aimRelativeMove && rsMag <= 0.05) {
       const lastStick = isP1 ? this.p1LastAimStickTime : this.p2LastAimStickTime;
       if (nowSec - lastStick > 0.25 && lsMag > 0.35) {
         const ax = this.camFwd.x * lsNegY + this.camRight.x * lsX;
@@ -456,7 +522,10 @@ export class InputManager {
       out.rollHeld ||
       out.throwHeld;
 
-    if (anyActive) this.onFirstInteraction?.();
+    if (anyActive) {
+      if (isP1) this.hasAimTarget = false;
+      this.onFirstInteraction?.();
+    }
 
     return { input: out, anyActive };
   }

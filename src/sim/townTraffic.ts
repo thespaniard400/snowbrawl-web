@@ -86,6 +86,7 @@ export interface CarSim {
   crashHornPending: boolean;
   blockedByCrash: boolean;
   crashQueueHornCooldown: number;
+  sirenActive: boolean;
 }
 
 /**
@@ -112,6 +113,8 @@ export class TownTrafficSim implements TownInteractionTarget {
   private clockSec = 0;
   private lastHornAt = -10;
   private passGap = 4.5;
+  private nextSirenAt = 12.0;
+  private activeSirenLeft = 0;
   private readonly passRng = new SeededRng(404);
 
   constructor(seed = 101) {
@@ -206,6 +209,7 @@ export class TownTrafficSim implements TownInteractionTarget {
           crashHornPending: false,
           blockedByCrash: false,
           crashQueueHornCooldown: 0,
+          sirenActive: false,
         });
         void lane;
       }
@@ -234,9 +238,41 @@ export class TownTrafficSim implements TownInteractionTarget {
     return { aspect: 'red', timeLeft: halfCycle - localT };
   }
 
+  hasApproachingSirenOnAxis(ix: number, iz: number, isEW: boolean, maxDist = 28): boolean {
+    for (const car of this.cars) {
+      if (!car.sirenActive || car.state !== 'drive') continue;
+      const lane = this.lanes[car.laneIdx];
+      if (lane.isEW !== isEW) continue;
+      if (isEW ? Math.abs(lane.originZ - iz) >= TOWN.HALF_STREET : Math.abs(lane.originX - ix) >= TOWN.HALF_STREET) {
+        continue;
+      }
+      const pos = this.getCarWorldPos(car);
+      const toPoint = (ix - pos.x) * lane.dirX + (iz - pos.z) * lane.dirZ;
+      if (toPoint > -HALF_LEN - 2 && toPoint < maxDist) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  hasActiveSirenNear(x: number, z: number, radius = 26): boolean {
+    const rSq = radius * radius;
+    for (const car of this.cars) {
+      if (!car.sirenActive || car.state !== 'drive') continue;
+      const pos = this.getCarWorldPos(car);
+      const dx = pos.x - x;
+      const dz = pos.z - z;
+      if (dx * dx + dz * dz <= rSq) return true;
+    }
+    return false;
+  }
+
   isCrosswalkClear(x1: number, z1: number, x2: number, z2: number, crossesEW: boolean): boolean {
     const midX = (x1 + x2) * 0.5;
     const midZ = (z1 + z2) * 0.5;
+    if (this.hasApproachingSirenOnAxis(midX, midZ, crossesEW, 34)) {
+      return false;
+    }
     for (const car of this.cars) {
       if (car.state === 'crashed') continue;
       const lane = this.lanes[car.laneIdx];
@@ -281,6 +317,29 @@ export class TownTrafficSim implements TownInteractionTarget {
   step(dt: number, emit: (ev: SimEvent) => void, pedestrians: readonly PedObstacle[] = []): void {
     const cdt = Math.min(dt, 0.05);
     this.clockSec += cdt;
+
+    if (this.activeSirenLeft > 0) {
+      this.activeSirenLeft -= cdt;
+      const sirenAlive = this.cars.some((c) => c.sirenActive && c.state !== 'crashed');
+      if (this.activeSirenLeft <= 0 || !sirenAlive) {
+        for (const c of this.cars) c.sirenActive = false;
+        this.activeSirenLeft = 0;
+      }
+    } else if (this.clockSec >= this.nextSirenAt) {
+      const candidates = this.cars.filter(
+        (c) =>
+          (c.modelName === 'car_police' || c.modelName === 'car_firetruck') &&
+          c.state === 'drive' &&
+          c.s >= -46 &&
+          c.s <= 10
+      );
+      if (candidates.length > 0) {
+        const picked = candidates[Math.floor(this.passRng.next() * candidates.length)];
+        picked.sirenActive = true;
+        this.activeSirenLeft = 16.0;
+        this.nextSirenAt = this.clockSec + this.passRng.uniform(35, 55);
+      }
+    }
 
     const span = this.laneHalfLength * 2;
 
@@ -409,7 +468,8 @@ export class TownTrafficSim implements TownInteractionTarget {
         gapToAhead < 4.5 &&
         (leadCar.state === 'crashed' || leadCar.state === 'recover' || leadCar.blockedByCrash);
 
-      let a = gapToAhead < 900 ? this.idm(car.v, car.v0, gapToAhead, leadV) : this.idm(car.v, car.v0, 1e6, 0);
+      const targetV0 = car.sirenActive ? car.v0 * 1.45 : car.v0;
+      let a = gapToAhead < 900 ? this.idm(car.v, targetV0, gapToAhead, leadV) : this.idm(car.v, targetV0, 1e6, 0);
       let holdStop = false;
 
       // Check traffic light ahead (measured from front bumper = car.s + HALF_LEN)
@@ -419,27 +479,29 @@ export class TownTrafficSim implements TownInteractionTarget {
         const toLine = sl - bumper;
         if (toLine < -0.35 || toLine > 18.0) continue;
 
-        if (sig !== 'green') {
+        const sInt = sl + STOP_BACK;
+        const ix = lane.originX + lane.dirX * sInt;
+        const iz = lane.originZ + lane.dirZ * sInt;
+        const sirenOnCrossStreet = !car.sirenActive && this.hasApproachingSirenOnAxis(ix, iz, !lane.isEW, 30);
+
+        if (!car.sirenActive && (sig !== 'green' || sirenOnCrossStreet)) {
           const stopDistNeed = (car.v * car.v) / (2 * this.comfortBrake);
-          const shouldStop = sig === 'red' || toLine > stopDistNeed;
+          const shouldStop = sig === 'red' || sirenOnCrossStreet || toLine > stopDistNeed;
           if (shouldStop) {
-            a = Math.min(a, this.idm(car.v, car.v0, Math.max(toLine, 0.05) + this.minGap, 0));
-            if (sig === 'red' && toLine <= 0.2 && car.v < 0.9) {
+            a = Math.min(a, this.idm(car.v, targetV0, Math.max(toLine, 0.05) + this.minGap, 0));
+            if ((sig === 'red' || sirenOnCrossStreet) && toLine <= 0.25 && car.v < 0.9) {
               holdStop = true;
             }
           }
         } else if (toLine <= 5.0) {
           // Wait before entering intersection if cross-traffic is still clearing the box
-          const sInt = sl + STOP_BACK;
-          const ix = lane.originX + lane.dirX * sInt;
-          const iz = lane.originZ + lane.dirZ * sInt;
           for (const other of this.cars) {
             if (other.state === 'crashed') continue;
             const otherLane = this.lanes[other.laneIdx];
             if (otherLane.isEW === lane.isEW) continue;
             const opos = this.getCarWorldPos(other);
             if (Math.abs(opos.x - ix) < 3.8 && Math.abs(opos.z - iz) < 3.8) {
-              a = Math.min(a, this.idm(car.v, car.v0, Math.max(toLine, 0.05) + this.minGap, 0));
+              a = Math.min(a, this.idm(car.v, targetV0, Math.max(toLine, 0.05) + this.minGap, 0));
               if (toLine <= 0.2 && car.v < 0.9) {
                 holdStop = true;
               }
@@ -538,6 +600,7 @@ export class TownTrafficSim implements TownInteractionTarget {
     car.crashHornPending = false;
     car.blockedByCrash = false;
     car.crashQueueHornCooldown = 0;
+    car.sirenActive = false;
     car.swerveSign = this.lanes[car.laneIdx].curbSign;
     car.v = Math.max(car.v + 3.2, 8.5);
     emit({ type: 'car_skid', x: pos.x, y: pos.y + 0.5, z: pos.z });

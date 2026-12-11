@@ -58,7 +58,8 @@ export class SnowballSim {
 
       // 1) Hit living fighter
       for (const f of fighters) {
-        if (f.id === this.ownerId || f.knockedOut || f.team === this.team) continue;
+        const isMenuLobber = f.id.startsWith('menu_');
+        if (f.id === this.ownerId || f.knockedOut || (!isMenuLobber && f.team === this.team)) continue;
         if (Math.hypot(this.x - f.x, this.z - f.z) <= this.radius + f.capsuleRadius && this.y >= f.y - 0.1 && this.y <= f.y + f.capsuleHeight) {
           f.takeHit(this.vx, this.vz, this.x, this.y, this.z, emit);
           this.alive = false;
@@ -256,9 +257,10 @@ export class BoulderSim {
     this.travelled += moveStep;
     this.spinRad += moveStep / Math.max(this.radius, 0.1);
 
-    // 3) Hit enemy fighters & optionally swallow them
+    // 3) Hit enemy fighters & optionally swallow them (allow rolling either menu lobber on start menu)
     for (const f of fighters) {
-      if (f.id === this.ownerId || f.knockedOut || f.team === this.team || this.alreadyHit.has(f.id)) {
+      const isMenuLobber = f.id.startsWith('menu_');
+      if (f.id === this.ownerId || f.knockedOut || (!isMenuLobber && f.team === this.team) || this.alreadyHit.has(f.id)) {
         continue;
       }
       const distXZ = Math.hypot(f.x - this.x, f.z - this.z);
@@ -314,10 +316,10 @@ export class BoulderSim {
       const f = fighters.find((c) => c.id === this.captiveIds[i]);
       if (!f) continue;
       const spread = (i - (this.captiveIds.length - 1) * 0.5) * 0.65;
-      const gx = baseGx - this.dirZ * spread;
-      const gz = baseGz + this.dirX * spread;
-      const onField = Math.abs(gx) <= field.halfExtent && Math.abs(gz) <= field.halfExtent;
-      const gy = onField ? Math.max(this.bottomY, field.sampleHeightBilinear(gx, gz)) : Math.max(0, this.bottomY);
+      const maxC = field.halfExtent - f.capsuleRadius;
+      const gx = Math.max(-maxC, Math.min(maxC, baseGx - this.dirZ * spread));
+      const gz = Math.max(-maxC, Math.min(maxC, baseGz + this.dirX * spread));
+      const gy = Math.max(0, field.sampleHeightBilinear(gx, gz));
       f.releaseFromBoulder(gx, gy, gz, this.dirX, this.dirZ);
     }
     this.captiveIds.length = 0;

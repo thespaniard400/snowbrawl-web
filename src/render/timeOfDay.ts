@@ -8,6 +8,70 @@ import { TownMaterialBank } from './townMaterials';
 
 export type GraphicsQuality = 'high' | 'medium' | 'low';
 
+export const TOD_PERIOD = 3.0;
+export const MENU_TOD_CYCLE_RATE = 0.025; // Full Day->Evening->Night->Dawn cycle in 120s
+export const ROUND_TOD_DURATION = 120;
+
+export function wrapTodClock(t: number): number {
+  if (!Number.isFinite(t)) return 0;
+  return ((t % TOD_PERIOD) + TOD_PERIOD) % TOD_PERIOD;
+}
+
+export function advanceMenuTod(currentTod: number, dt: number, rate = MENU_TOD_CYCLE_RATE): number {
+  const safeDt = Number.isFinite(dt) && dt > 0 ? dt : 0;
+  const safeRate = Number.isFinite(rate) ? rate : MENU_TOD_CYCLE_RATE;
+  return wrapTodClock(wrapTodClock(currentTod) + safeDt * safeRate);
+}
+
+/**
+ * Computes the continuous Time-of-Day target across Best-of-3 rounds in Story or Versus:
+ * - Round 1: 0.0 (Day) -> 1.0 (Evening)
+ * - Round 2: 1.0 (Evening) -> 2.0 (Night)
+ * - Round 3: 2.0 (Night) -> 3.0/0.0 (Dawn -> Day)
+ * During 'round_over' / 'match_over', smoothly settles at tStart + 1.0 by the time the next round starts.
+ */
+export function computeRoundTod(
+  round: number,
+  roundElapsed: number,
+  phase: 'playing' | 'round_over' | 'match_over' = 'playing',
+  roundDuration = ROUND_TOD_DURATION,
+  phaseElapsed = 0,
+  roundOverDuration = 4.5,
+  roundEndTod?: number
+): number {
+  const r = Math.max(1, Math.floor(Number.isFinite(round) ? round : 1));
+  const tStart = (r - 1) % TOD_PERIOD;
+  const dur = Math.max(1, Number.isFinite(roundDuration) ? roundDuration : ROUND_TOD_DURATION);
+  const el = Math.max(0, Number.isFinite(roundElapsed) ? roundElapsed : 0);
+  const playProgress = Math.min(1, el / dur);
+  const playTod = tStart + playProgress;
+
+  if (phase === 'playing') {
+    return wrapTodClock(playTod);
+  }
+
+  const endTod =
+    typeof roundEndTod === 'number' && Number.isFinite(roundEndTod)
+      ? Math.max(tStart, Math.min(tStart + 1, roundEndTod))
+      : playTod;
+  const settleSec = Math.max(0.5, (Number.isFinite(roundOverDuration) ? roundOverDuration : 4.5) * 0.8);
+  const p = Math.min(1, Math.max(0, Number.isFinite(phaseElapsed) ? phaseElapsed : 0) / settleSec);
+  const u = p * p * (3 - 2 * p);
+  return wrapTodClock(endTod + (tStart + 1 - endTod) * u);
+}
+
+export function stepTodSmooth(currentTod: number, targetTod: number, dt: number, speed: number): number {
+  const cur = wrapTodClock(currentTod);
+  const target = wrapTodClock(targetTod);
+  const forwardDelta = wrapTodClock(target - cur);
+  if (forwardDelta > TOD_PERIOD - 0.05) return cur;
+  if (forwardDelta <= 0.001) return target;
+  const safeDt = Number.isFinite(dt) && dt > 0 ? dt : 0;
+  const safeSpeed = Number.isFinite(speed) && speed > 0 ? speed : 0;
+  const step = safeDt * safeSpeed;
+  return step >= forwardDelta ? target : wrapTodClock(cur + step);
+}
+
 export interface TodKey {
   sunElevDeg: number;
   sunAzimDeg: number; // 0 = East (screen-right -X), 90 = South (-Z), 180 = West (screen-left +X)
@@ -286,6 +350,14 @@ export class TimeOfDayRig {
     return this.clock;
   }
 
+  getTime(): number {
+    return this.clock;
+  }
+
+  setTime(t: number): void {
+    this.setClock(t);
+  }
+
   getActiveKeyIndex(): number {
     return ((Math.round(this.clock) % this.keys.length) + this.keys.length) % this.keys.length;
   }
@@ -333,13 +405,13 @@ export class TimeOfDayRig {
   }
 
   setClock(t: number): void {
-    const wrapped = ((t % 3) + 3) % 3;
+    const wrapped = wrapTodClock(t);
     this.clock = wrapped;
 
     const isDawn = wrapped >= 2;
     const i0 = isDawn ? 2 : Math.min(Math.floor(wrapped), 1);
     const i1 = isDawn ? 0 : i0 + 1;
-    const frac = wrapped - i0;
+    const frac = THREE.MathUtils.clamp(wrapped - i0, 0, 1);
     const u = frac * frac * (3 - 2 * frac);
     const a = this.keys[i0];
     const b = this.keys[i1];
@@ -357,24 +429,24 @@ export class TimeOfDayRig {
       this.sun.color.copy(a.sunColor).lerp(b.sunColor, u);
       sunIntensity = THREE.MathUtils.lerp(a.sunIntensity, b.sunIntensity, u);
     } else if (u < 0.35) {
-      // Moon sets softly toward the West before eastern sunrise begins
+      // Moon sets smoothly to 0 intensity in the West before the sun rises in the East (prevents shadow/color pop)
       const m = u / 0.35;
       const ms = m * m * (3 - 2 * m);
-      elevDeg = THREE.MathUtils.lerp(a.sunElevDeg, 10, ms);
+      elevDeg = THREE.MathUtils.lerp(a.sunElevDeg, 2, ms);
       azimDeg = THREE.MathUtils.lerp(a.sunAzimDeg, 174, ms);
       this.sun.color.copy(a.sunColor).lerp(DAWN_MOON_COLOR, ms);
-      sunIntensity = THREE.MathUtils.lerp(a.sunIntensity, 0.14, ms);
+      sunIntensity = THREE.MathUtils.lerp(a.sunIntensity, 0, ms);
     } else {
-      // Sun rises in the East (azim ~4 deg -> b.sunAzimDeg) with warm dawn peach light
+      // Sun rises cleanly from 0 intensity in the East (azim ~4 deg -> b.sunAzimDeg) with warm dawn peach light
       const r = (u - 0.35) / 0.65;
       const rs = r * r * (3 - 2 * r);
-      elevDeg = THREE.MathUtils.lerp(8, b.sunElevDeg, rs);
+      elevDeg = THREE.MathUtils.lerp(2, b.sunElevDeg, rs);
       azimDeg = THREE.MathUtils.lerp(4, b.sunAzimDeg, rs);
       this.sun.color.copy(DAWN_SUN_COLOR).lerp(b.sunColor, rs);
-      sunIntensity = THREE.MathUtils.lerp(0.14, b.sunIntensity, rs);
+      sunIntensity = THREE.MathUtils.lerp(0, b.sunIntensity, rs);
     }
 
-    const elev = THREE.MathUtils.degToRad(elevDeg);
+    const elev = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(elevDeg, 1, 89));
     const azim = THREE.MathUtils.degToRad(azimDeg);
 
     // Sky direction in Y-up: azim 0 = East (-X, screen-right), 90 = South (-Z), 180 = West (+X, screen-left)
@@ -387,7 +459,7 @@ export class TimeOfDayRig {
     this.sun.target.position.set(tx, 0, tz);
     this.sun.target.updateMatrixWorld();
     this.sun.position.set(tx + dx * dist, dy * dist, tz + dz * dist);
-    this.sun.intensity = sunIntensity;
+    this.sun.intensity = Math.max(0, Number.isFinite(sunIntensity) ? sunIntensity : 0);
 
     // Update 3D sun helper gizmo at comfortable viewport scale (22 m radius)
     const gizmoDist = 22;
@@ -404,8 +476,8 @@ export class TimeOfDayRig {
 
     this.hemi.color.copy(a.skyColor).lerp(b.skyColor, u);
     this.hemi.groundColor.copy(a.groundColor).lerp(b.groundColor, u);
-    this.hemi.intensity = THREE.MathUtils.lerp(a.skyIntensity, b.skyIntensity, u);
-    this.scene.environmentIntensity = THREE.MathUtils.lerp(a.envIntensity, b.envIntensity, u);
+    this.hemi.intensity = Math.max(0, THREE.MathUtils.lerp(a.skyIntensity, b.skyIntensity, u));
+    this.scene.environmentIntensity = Math.max(0, THREE.MathUtils.lerp(a.envIntensity, b.envIntensity, u));
 
     this.fog.color.copy(a.fogColor).lerp(b.fogColor, u);
     if (isDawn) {
@@ -413,18 +485,19 @@ export class TimeOfDayRig {
       this.fog.color.lerp(DAWN_FOG_GLOW, dawnGlow * 0.28);
       this.hemi.color.lerp(DAWN_FOG_GLOW, dawnGlow * 0.14);
     }
-    this.fog.density = THREE.MathUtils.lerp(a.fogDensity, b.fogDensity, u);
+    this.fog.density = Math.max(0, THREE.MathUtils.lerp(a.fogDensity, b.fogDensity, u));
 
-    this.renderer.toneMappingExposure = THREE.MathUtils.lerp(a.exposure, b.exposure, u);
-    this.bloomPass.strength = THREE.MathUtils.lerp(a.bloomStrength, b.bloomStrength, u);
+    const exposure = THREE.MathUtils.lerp(a.exposure, b.exposure, u);
+    this.renderer.toneMappingExposure = THREE.MathUtils.clamp(Number.isFinite(exposure) ? exposure : 0.6, 0.1, 3.0);
+    this.bloomPass.strength = Math.max(0, THREE.MathUtils.lerp(a.bloomStrength, b.bloomStrength, u));
 
     let uLamp = u;
     if (isDawn) {
       const tl = THREE.MathUtils.clamp((u - 0.22) / 0.56, 0, 1);
       uLamp = tl * tl * (3 - 2 * tl);
     }
-    const lampI = THREE.MathUtils.lerp(a.lampIntensity, b.lampIntensity, uLamp);
-    const spillI = THREE.MathUtils.lerp(a.spillIntensity, b.spillIntensity, uLamp);
+    const lampI = Math.max(0, THREE.MathUtils.lerp(a.lampIntensity, b.lampIntensity, uLamp));
+    const spillI = Math.max(0, THREE.MathUtils.lerp(a.spillIntensity, b.spillIntensity, uLamp));
     // Light .visible is controlled only by setQuality() so Three.js never recompiles shaders on TOD changes
     for (const l of this.cornerLamps) {
       l.intensity = this.quality === 'medium' ? lampI * 1.15 : lampI;
@@ -434,7 +507,7 @@ export class TimeOfDayRig {
       l.intensity = this.quality === 'high' ? spillI : 0;
     }
 
-    const winGlow = THREE.MathUtils.lerp(a.windowGlow, b.windowGlow, uLamp);
+    const winGlow = Math.max(0, THREE.MathUtils.lerp(a.windowGlow, b.windowGlow, uLamp));
     this.bank.windowGlowUniform.value = winGlow;
     for (const m of this.bank.uvBuildingMaterials) {
       m.emissiveIntensity = (m.name.includes('festive_bulbs') ? 0.55 : 0.0) + winGlow * 1.4;

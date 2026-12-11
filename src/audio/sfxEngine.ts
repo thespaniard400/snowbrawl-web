@@ -16,9 +16,32 @@ const KEY_TO_GROUP: Record<SfxKey | 'TrafficBed', string> = {
   TrafficBed: 'SFX_Town_TrafficBed',
 };
 
+interface PendingPlay {
+  key: SfxKey;
+  wx: number;
+  wy: number;
+  wz: number;
+  camera: THREE.Camera;
+  volume: number;
+  pitch: number;
+  pitchJitter: number;
+  queuedAtMs: number;
+}
+
+interface BoulderRollNodes {
+  src: AudioBufferSourceNode;
+  rumbleFilter: BiquadFilterNode;
+  rumbleGain: GainNode;
+  crunchFilter: BiquadFilterNode;
+  crunchGain: GainNode;
+  rollGain: GainNode;
+  reverbTap: GainNode | null;
+}
+
 /**
  * Web Audio SFX engine with non-repeating random variations, pitch jitter,
- * distance attenuation, low-pass air absorption, stereo panning, and ambient traffic bed.
+ * distance attenuation, low-pass air absorption, stereo panning, ambient traffic bed,
+ * and procedural progressive boulder rolling + full-size climax SFX.
  */
 export class SfxEngine {
   private ctx: AudioContext | null = null;
@@ -28,15 +51,55 @@ export class SfxEngine {
   private reverbSendGain: GainNode | null = null;
   private readonly buffers = new Map<string, AudioBuffer[]>();
   private readonly lastIdx = new Map<string, number>();
+  private readonly pendingPlays: PendingPlay[] = [];
   private loadingStarted = false;
   private trafficBedStarted = false;
   private trafficBedNode: AudioBufferSourceNode | null = null;
+  private unlockListenersBound = false;
+
+  private boulderNoiseBuffer: AudioBuffer | null = null;
+  private boulderRollNodes: BoulderRollNodes | null = null;
+  private boulderFullPlayed = false;
+
   muted = false;
   masterVolume = 0.85;
   ambientVolume = 0.65;
 
   private readonly camRight = new THREE.Vector3();
   private readonly toSound = new THREE.Vector3();
+
+  private readonly handleGestureUnlock = (): void => {
+    this.unlock();
+  };
+
+  constructor() {
+    this.bindUnlockListeners();
+  }
+
+  private bindUnlockListeners(): void {
+    if (this.unlockListenersBound || typeof window === 'undefined') return;
+    this.unlockListenersBound = true;
+    const opts: AddEventListenerOptions = { capture: true, passive: true };
+    window.addEventListener('pointerdown', this.handleGestureUnlock, opts);
+    window.addEventListener('keydown', this.handleGestureUnlock, opts);
+    window.addEventListener('touchstart', this.handleGestureUnlock, opts);
+  }
+
+  private removeUnlockListeners(): void {
+    if (!this.unlockListenersBound || typeof window === 'undefined') return;
+    this.unlockListenersBound = false;
+    const opts: EventListenerOptions = { capture: true };
+    window.removeEventListener('pointerdown', this.handleGestureUnlock, opts);
+    window.removeEventListener('keydown', this.handleGestureUnlock, opts);
+    window.removeEventListener('touchstart', this.handleGestureUnlock, opts);
+  }
+
+  private applyMasterGain(ctx: AudioContext): void {
+    if (!this.masterGain) return;
+    const target = this.muted ? 0 : this.masterVolume;
+    this.masterGain.gain.cancelScheduledValues(ctx.currentTime);
+    this.masterGain.gain.setValueAtTime(target, ctx.currentTime);
+  }
 
   private createOutdoorReverb(ctx: AudioContext): AudioBuffer {
     const length = Math.max(1, Math.floor(ctx.sampleRate * 1.05));
@@ -55,25 +118,97 @@ export class SfxEngine {
     return buf;
   }
 
-  unlock(): void {
-    if (!this.ctx) {
-      const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (!AC) return;
-      this.ctx = new AC();
-      this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = this.muted ? 0 : this.masterVolume;
-      this.masterGain.connect(this.ctx.destination);
+  private getOrCreateBoulderNoiseBuffer(ctx: AudioContext): AudioBuffer {
+    if (this.boulderNoiseBuffer && this.boulderNoiseBuffer.sampleRate === ctx.sampleRate) {
+      return this.boulderNoiseBuffer;
+    }
+    const durationSec = 1.6;
+    const length = Math.max(256, Math.floor(ctx.sampleRate * durationSec));
+    const buf = ctx.createBuffer(1, length, ctx.sampleRate);
+    const data = buf.getChannelData(0);
 
-      this.reverbNode = this.ctx.createConvolver();
-      this.reverbNode.buffer = this.createOutdoorReverb(this.ctx);
-      this.reverbSendGain = this.ctx.createGain();
-      this.reverbSendGain.gain.value = 0.18;
+    // Textured granular snow-crunch noise with smooth periodic loop crossfade
+    let lp = 0;
+    for (let i = 0; i < length; i++) {
+      const white = Math.random() * 2 - 1;
+      lp = lp * 0.72 + white * 0.28;
+      const grain = 0.75 + 0.25 * Math.sin((i / ctx.sampleRate) * Math.PI * 2 * 11);
+      const grit = Math.random() < 0.04 ? (Math.random() * 2 - 1) * 0.65 : 0;
+      data[i] = Math.max(-1, Math.min(1, (lp * 0.8 + white * 0.35) * grain + grit));
+    }
+
+    const fadeSamples = Math.min(512, Math.floor(length * 0.1));
+    for (let i = 0; i < fadeSamples; i++) {
+      const w = i / fadeSamples;
+      const tailIdx = length - fadeSamples + i;
+      const blended = data[i] * w + data[tailIdx] * (1 - w);
+      data[i] = blended;
+      data[tailIdx] = blended;
+    }
+
+    this.boulderNoiseBuffer = buf;
+    return buf;
+  }
+
+  unlock(): void {
+    if (typeof window === 'undefined') return;
+    if (!this.ctx) {
+      const AC =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AC) return;
+      const ctx = new AC();
+      this.ctx = ctx;
+
+      this.masterGain = ctx.createGain();
+      this.masterGain.gain.setValueAtTime(this.muted ? 0 : this.masterVolume, ctx.currentTime);
+      this.masterGain.connect(ctx.destination);
+
+      this.reverbNode = ctx.createConvolver();
+      this.reverbNode.buffer = this.createOutdoorReverb(ctx);
+      this.reverbSendGain = ctx.createGain();
+      this.reverbSendGain.gain.setValueAtTime(0.18, ctx.currentTime);
       this.reverbSendGain.connect(this.reverbNode);
       this.reverbNode.connect(this.masterGain);
+
+      ctx.onstatechange = () => {
+        if (this.ctx !== ctx) return;
+        if (ctx.state === 'running') {
+          this.applyMasterGain(ctx);
+          if (this.trafficBedGain) {
+            this.trafficBedGain.gain.setValueAtTime(0.08 * this.ambientVolume, ctx.currentTime);
+          }
+          this.removeUnlockListeners();
+          this.flushPendingPlays();
+        }
+      };
     }
-    if (this.ctx.state === 'suspended') {
-      void this.ctx.resume();
+
+    const ctx = this.ctx;
+    this.applyMasterGain(ctx);
+
+    if (ctx.state !== 'running') {
+      void ctx.resume().then(
+        () => {
+          if (this.ctx !== ctx) return;
+          this.applyMasterGain(ctx);
+          if (this.trafficBedGain) {
+            this.trafficBedGain.gain.setValueAtTime(0.08 * this.ambientVolume, ctx.currentTime);
+          }
+          if (ctx.state === 'running') {
+            this.removeUnlockListeners();
+            this.flushPendingPlays();
+          }
+        },
+        () => {
+          // Autoplay gate may reject non-gesture calls; next user gesture will retry
+        }
+      );
+    } else {
+      this.removeUnlockListeners();
+      this.flushPendingPlays();
     }
+
     if (!this.loadingStarted) {
       this.loadingStarted = true;
       void this.loadManifest();
@@ -83,7 +218,13 @@ export class SfxEngine {
   setMuted(muted: boolean): void {
     this.muted = muted;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setValueAtTime(muted ? 0 : this.masterVolume, this.ctx.currentTime);
+      this.applyMasterGain(this.ctx);
+    }
+    if (muted) {
+      this.pendingPlays.length = 0;
+      this.stopBoulderRoll(true);
+    } else if (this.ctx && this.ctx.state !== 'running') {
+      this.unlock();
     }
   }
 
@@ -149,14 +290,228 @@ export class SfxEngine {
     lpf.frequency.value = 3200;
 
     const gain = this.ctx.createGain();
-    gain.gain.value = 0.08 * this.ambientVolume;
+    gain.gain.setValueAtTime(0.08 * this.ambientVolume, this.ctx.currentTime);
     this.trafficBedGain = gain;
 
+    this.applyMasterGain(this.ctx);
     src.connect(lpf);
     lpf.connect(gain);
     gain.connect(this.masterGain);
     src.start();
     this.trafficBedNode = src;
+  }
+
+  private flushPendingPlays(): void {
+    if (this.pendingPlays.length === 0) return;
+    if (this.muted || !this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const queued = this.pendingPlays.splice(0, this.pendingPlays.length);
+    for (const item of queued) {
+      if (nowMs - item.queuedAtMs > 250) continue;
+      this.playAtNow(item.key, item.wx, item.wy, item.wz, item.camera, item.volume, item.pitch, item.pitchJitter);
+    }
+  }
+
+  private stopBoulderRoll(resetFullFlag: boolean): void {
+    if (resetFullFlag) {
+      this.boulderFullPlayed = false;
+    }
+    const nodes = this.boulderRollNodes;
+    if (!nodes) return;
+    this.boulderRollNodes = null;
+
+    const ctx = this.ctx;
+    if (!ctx) {
+      try {
+        nodes.src.stop();
+      } catch {
+        // Ignore already-stopped source
+      }
+      nodes.rollGain.disconnect();
+      nodes.reverbTap?.disconnect();
+      return;
+    }
+
+    const now = ctx.currentTime;
+    const currentGain = Math.max(0.0001, nodes.rollGain.gain.value);
+    nodes.rollGain.gain.cancelScheduledValues(now);
+    nodes.rollGain.gain.setValueAtTime(currentGain, now);
+    nodes.rollGain.gain.linearRampToValueAtTime(0, now + 0.06);
+
+    nodes.src.onended = () => {
+      nodes.src.disconnect();
+      nodes.rumbleFilter.disconnect();
+      nodes.rumbleGain.disconnect();
+      nodes.crunchFilter.disconnect();
+      nodes.crunchGain.disconnect();
+      nodes.rollGain.disconnect();
+      nodes.reverbTap?.disconnect();
+    };
+    try {
+      nodes.src.stop(now + 0.07);
+    } catch {
+      // Ignore already-stopped source
+    }
+  }
+
+  private playBoulderFullClimax(now: number): void {
+    if (!this.ctx || !this.masterGain) return;
+    const ctx = this.ctx;
+
+    // 1) Weighty packed-snow thump (pitch-dropping sub body + lowpassed crunch burst)
+    const thumpOsc = ctx.createOscillator();
+    thumpOsc.type = 'triangle';
+    thumpOsc.frequency.setValueAtTime(140, now);
+    thumpOsc.frequency.exponentialRampToValueAtTime(46, now + 0.16);
+
+    const thumpGain = ctx.createGain();
+    thumpGain.gain.setValueAtTime(0.0001, now);
+    thumpGain.gain.linearRampToValueAtTime(0.42, now + 0.008);
+    thumpGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.2);
+
+    thumpOsc.connect(thumpGain);
+    thumpGain.connect(this.masterGain);
+    thumpOsc.start(now);
+    thumpOsc.stop(now + 0.22);
+
+    const burstSrc = ctx.createBufferSource();
+    burstSrc.buffer = this.getOrCreateBoulderNoiseBuffer(ctx);
+    const burstLpf = ctx.createBiquadFilter();
+    burstLpf.type = 'lowpass';
+    burstLpf.frequency.setValueAtTime(420, now);
+    burstLpf.frequency.exponentialRampToValueAtTime(150, now + 0.15);
+
+    const burstGain = ctx.createGain();
+    burstGain.gain.setValueAtTime(0.0001, now);
+    burstGain.gain.linearRampToValueAtTime(0.32, now + 0.006);
+    burstGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+
+    burstSrc.connect(burstLpf);
+    burstLpf.connect(burstGain);
+    burstGain.connect(this.masterGain);
+    burstSrc.start(now);
+    burstSrc.stop(now + 0.18);
+
+    // 2) Crisp, unmistakable harmonic chime (A5 -> E6 -> A6 crystal shimmer)
+    const chimeNotes: Array<[number, number, number, number]> = [
+      [880.0, 0.0, 0.2, 0.26],
+      [1318.51, 0.032, 0.22, 0.34],
+      [1760.0, 0.064, 0.16, 0.38],
+    ];
+    for (const [freq, delay, peak, dur] of chimeNotes) {
+      const start = now + delay;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, start);
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, start);
+      g.gain.linearRampToValueAtTime(peak, start + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+
+      osc.connect(g);
+      g.connect(this.masterGain);
+      if (this.reverbSendGain) {
+        g.connect(this.reverbSendGain);
+      }
+      osc.start(start);
+      osc.stop(start + dur + 0.02);
+    }
+  }
+
+  /**
+   * Updates continuous procedural snow-boulder rolling audio while building/aiming a boulder.
+   * Smoothly ramps filter center frequencies & gain as `radiusNorm` grows [0 -> 1],
+   * plays an unmistakable harmonic climax + thump on edge transition to `isFullSize`,
+   * and fades out within ~60 ms when inactive or muted.
+   */
+  updateBoulderRoll(active: boolean, radiusNorm: number, isFullSize: boolean): void {
+    if (!active || this.muted) {
+      this.stopBoulderRoll(true);
+      return;
+    }
+    if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') {
+      this.stopBoulderRoll(false);
+      return;
+    }
+
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const r = Math.max(0, Math.min(1, Number.isFinite(radiusNorm) ? radiusNorm : 0));
+
+    if (!this.boulderRollNodes) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.getOrCreateBoulderNoiseBuffer(ctx);
+      src.loop = true;
+
+      const rumbleFilter = ctx.createBiquadFilter();
+      rumbleFilter.type = 'lowpass';
+      rumbleFilter.Q.setValueAtTime(1.25, now);
+      rumbleFilter.frequency.setValueAtTime(180 + r * 240, now);
+
+      const rumbleGain = ctx.createGain();
+      rumbleGain.gain.setValueAtTime(0.24 + r * 0.36, now);
+
+      const crunchFilter = ctx.createBiquadFilter();
+      crunchFilter.type = 'bandpass';
+      crunchFilter.Q.setValueAtTime(1.5, now);
+      crunchFilter.frequency.setValueAtTime(900 + r * 1700, now);
+
+      const crunchGain = ctx.createGain();
+      crunchGain.gain.setValueAtTime(0.14 + r * 0.24, now);
+
+      const rollGain = ctx.createGain();
+      rollGain.gain.setValueAtTime(0.0001, now);
+
+      let reverbTap: GainNode | null = null;
+      src.connect(rumbleFilter);
+      rumbleFilter.connect(rumbleGain);
+      rumbleGain.connect(rollGain);
+
+      src.connect(crunchFilter);
+      crunchFilter.connect(crunchGain);
+      crunchGain.connect(rollGain);
+
+      rollGain.connect(this.masterGain);
+      if (this.reverbSendGain) {
+        reverbTap = ctx.createGain();
+        reverbTap.gain.setValueAtTime(0.14, now);
+        rollGain.connect(reverbTap);
+        reverbTap.connect(this.reverbSendGain);
+      }
+
+      src.start(now);
+      this.boulderRollNodes = {
+        src,
+        rumbleFilter,
+        rumbleGain,
+        crunchFilter,
+        crunchGain,
+        rollGain,
+        reverbTap,
+      };
+    }
+
+    const nodes = this.boulderRollNodes;
+    const rollWobble = 1 + 0.08 * Math.sin(now * (7.5 + r * 5.0));
+    const crunchWobble = 1 + 0.06 * Math.cos(now * (9.5 + r * 4.0));
+
+    const rumbleFreq = (180 + r * 240) * rollWobble;
+    const crunchFreq = (900 + r * 1700) * crunchWobble;
+    const playbackRate = 0.85 + r * 0.35;
+    const targetRollGain = (0.28 + r * 0.44) * (isFullSize ? 1.06 : 1.0);
+
+    nodes.src.playbackRate.setTargetAtTime(playbackRate, now, 0.04);
+    nodes.rumbleFilter.frequency.setTargetAtTime(rumbleFreq, now, 0.035);
+    nodes.rumbleGain.gain.setTargetAtTime(0.24 + r * 0.36, now, 0.035);
+    nodes.crunchFilter.frequency.setTargetAtTime(crunchFreq, now, 0.035);
+    nodes.crunchGain.gain.setTargetAtTime(0.14 + r * 0.24, now, 0.035);
+    nodes.rollGain.gain.setTargetAtTime(targetRollGain, now, 0.035);
+
+    if (isFullSize && !this.boulderFullPlayed) {
+      this.boulderFullPlayed = true;
+      this.playBoulderFullClimax(now);
+    }
   }
 
   playAt(
@@ -168,6 +523,37 @@ export class SfxEngine {
     volume = 1.0,
     pitch = 1.0,
     pitchJitter = 0.08
+  ): void {
+    if (this.muted || !this.ctx || !this.masterGain) return;
+    if (this.ctx.state !== 'running') {
+      if (this.pendingPlays.length >= 8) {
+        this.pendingPlays.shift();
+      }
+      this.pendingPlays.push({
+        key,
+        wx,
+        wy,
+        wz,
+        camera,
+        volume,
+        pitch,
+        pitchJitter,
+        queuedAtMs: typeof performance !== 'undefined' ? performance.now() : Date.now(),
+      });
+      return;
+    }
+    this.playAtNow(key, wx, wy, wz, camera, volume, pitch, pitchJitter);
+  }
+
+  private playAtNow(
+    key: SfxKey,
+    wx: number,
+    wy: number,
+    wz: number,
+    camera: THREE.Camera,
+    volume: number,
+    pitch: number,
+    pitchJitter: number
   ): void {
     if (this.muted || !this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
     const list = this.buffers.get(key);

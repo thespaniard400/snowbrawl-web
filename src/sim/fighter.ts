@@ -14,6 +14,9 @@ export interface FighterInput {
   packHeld: boolean; // Q / LB / X
   buildHeld: boolean; // E / RB
   rollHeld: boolean; // RMB / LT
+  aimTargetX?: number;
+  aimTargetZ?: number;
+  aimDist?: number;
 }
 
 export type SimEvent =
@@ -178,6 +181,7 @@ export class FighterSim {
   readonly stunTime = 1.6;
   readonly rollMoundFrac = 0.6;
   readonly rollMoundMin = 0.3;
+  readonly minLaunchRollRadius = 0.26;
 
   // Gameplay state
   snowballs = 3;
@@ -187,9 +191,21 @@ export class FighterSim {
   knockedOut = false;
   fallYaw = 0;
   koTimer = 0;
+  warmupMode = false;
+  warmupKoTimer = 0;
+  readonly warmupKoDuration = 1.0;
+  readonly menuLobberKoDuration = 1.2;
   hitFlashLeft = 0;
   stunLeft = 0;
   celebrating = false;
+  emptyThrowHintTimer = 0;
+  throwAnimTimer = 0;
+
+  // Aim cursor target state (world XZ on throw plane)
+  aimTargetX = 0;
+  aimTargetZ = 0;
+  aimDist = 0;
+  hasAimTarget = false;
 
   capturedByBoulderId: number | null = null;
   captureSlot = 0;
@@ -226,6 +242,7 @@ export class FighterSim {
 
   // Input edge tracking
   private prevThrowHeld = false;
+  private prevPredThrowHeld = false;
   private prevRollHeld = false;
   private prevJumpPressed = false;
 
@@ -369,6 +386,10 @@ export class FighterSim {
       dirZ: nz,
     });
     this.hitFlashLeft = 0.15;
+    if (this.warmupMode) {
+      this.knockOut(nx, nz, null);
+      return;
+    }
     this.hitsTaken++;
     if (this.hitsTaken >= this.hitsToKnockout) {
       this.knockOut(nx, nz, null);
@@ -379,10 +400,18 @@ export class FighterSim {
     if (this.knockedOut) return;
     this.knockedOut = true;
     this.koTimer = 0;
+    this.warmupKoTimer = this.warmupMode
+      ? this.id.startsWith('menu_')
+        ? this.menuLobberKoDuration
+        : this.warmupKoDuration
+      : 0;
     this.cancelPacking();
     this.setBuilding(false);
     this.stopRolling(field, true);
     this.isChargingThrow = false;
+    this.chargeElapsed = 0;
+    this.throwAnimTimer = 0;
+    this.emptyThrowHintTimer = 0;
     this.vx = 0;
     this.vy = 0;
     this.vz = 0;
@@ -407,9 +436,10 @@ export class FighterSim {
 
   releaseFromBoulder(groundX: number, groundY: number, groundZ: number, dirX: number, dirZ: number): void {
     this.capturedByBoulderId = null;
-    this.x = groundX;
+    const [cx, cz] = clampToArena(groundX, groundZ, this.capsuleRadius);
+    this.x = cx;
     this.y = groundY;
-    this.z = groundZ;
+    this.z = cz;
     this.fallYaw = Math.atan2(dirX, dirZ);
   }
 
@@ -417,6 +447,7 @@ export class FighterSim {
     this.capturedByBoulderId = null;
     this.knockedOut = false;
     this.koTimer = 0;
+    this.warmupKoTimer = 0;
     this.celebrating = false;
     this.cancelPacking();
     this.setBuilding(false);
@@ -426,6 +457,8 @@ export class FighterSim {
     this.snowballs = this.maxSnowballs;
     this.isChargingThrow = false;
     this.chargeElapsed = 0;
+    this.throwAnimTimer = 0;
+    this.emptyThrowHintTimer = 0;
     this.hitFlashLeft = 0;
     this.x = atX;
     this.z = atZ;
@@ -468,12 +501,13 @@ export class FighterSim {
     emit({ type: 'pack_scoop', fighterId: this.id, x: this.x, y: this.y, z: this.z });
   }
 
-  private startRolling(): void {
+  private startRolling(input?: FighterInput): void {
     if (this.rolling || this.knockedOut || this.celebrating || this.stunLeft > 0) return;
     this.cancelPacking();
     this.setBuilding(false);
     this.isChargingThrow = false;
     this.chargeElapsed = 0;
+    this.throwAnimTimer = 0;
     this.rolling = true;
     this.rollRadius = this.minRollRadius;
     this.rollDist = 0;
@@ -481,8 +515,11 @@ export class FighterSim {
     this.rollCarveAccum = 0;
     this.lastRollX = this.x;
     this.lastRollZ = this.z;
-    // Sync aimYaw to current yaw so tank steering starts seamlessly from body facing
-    this.aimYaw = this.yaw;
+    // Turn cleanly toward aim direction when starting a boulder roll
+    if (input?.hasAim) {
+      this.aimYaw = input.aimYaw;
+    }
+    this.yaw = this.aimYaw;
   }
 
   stopRolling(field: SnowFieldSim | null, dropPile: boolean): void {
@@ -502,10 +539,26 @@ export class FighterSim {
     if (this.hitFlashLeft > 0) {
       this.hitFlashLeft = Math.max(0, this.hitFlashLeft - dt);
     }
+    if (this.emptyThrowHintTimer > 0) {
+      this.emptyThrowHintTimer = Math.max(0, this.emptyThrowHintTimer - dt);
+    }
+    if (this.throwAnimTimer > 0) {
+      this.throwAnimTimer = Math.max(0, this.throwAnimTimer - dt);
+    }
 
     if (this.knockedOut) {
       if (this.capturedByBoulderId === null) {
         this.koTimer += dt;
+        if (this.warmupKoTimer > 0) {
+          this.warmupKoTimer = Math.max(0, this.warmupKoTimer - dt);
+          if (this.warmupKoTimer <= 0) {
+            this.revive(field, this.x, this.z, this.yaw);
+            this.prevThrowHeld = input.throwHeld;
+            this.prevRollHeld = input.rollHeld;
+            this.prevJumpPressed = input.jumpPressed;
+            return;
+          }
+        }
       }
       this.prevThrowHeld = input.throwHeld;
       this.prevRollHeld = input.rollHeld;
@@ -517,19 +570,48 @@ export class FighterSim {
       this.stunLeft = Math.max(0, this.stunLeft - dt);
     }
 
-    // 1) Rolling start / release edges (preserve simultaneous throw+roll edge so LAUNCH fires instead of dropping)
-    const launchingNow = this.rolling && input.throwHeld && !this.prevThrowHeld;
-    if (input.rollHeld && !this.prevRollHeld) {
-      this.startRolling();
-    } else if (!input.rollHeld && this.prevRollHeld && !launchingNow) {
-      this.stopRolling(field, true);
-    }
-    this.prevRollHeld = input.rollHeld;
-
-    // 2) Aim yaw update (tank steering when rolling; pointer/stick aim otherwise)
+    // 1) Aim yaw & cursor target update (tank steering when rolling; pointer/stick aim otherwise)
     if (!this.rolling && !this.celebrating && this.stunLeft <= 0 && input.hasAim) {
       this.aimYaw = input.aimYaw;
+      if (input.aimTargetX !== undefined && input.aimTargetZ !== undefined) {
+        this.aimTargetX = input.aimTargetX;
+        this.aimTargetZ = input.aimTargetZ;
+        this.aimDist = input.aimDist ?? Math.hypot(input.aimTargetX - this.x, input.aimTargetZ - this.z);
+        this.hasAimTarget = true;
+      } else {
+        this.hasAimTarget = false;
+      }
     }
+
+    // 2) Rolling start / single-button release launch (RMB / LT / ROLL)
+    const botLaunchingNow = !this.isHuman && this.rolling && input.throwHeld && !this.prevThrowHeld;
+    if (input.rollHeld && !this.prevRollHeld) {
+      this.startRolling(input);
+    } else if (!input.rollHeld && this.prevRollHeld && this.rolling && !botLaunchingNow) {
+      const ball = this.getRollBallPosition();
+      const r = Math.max(this.rollRadius, this.minRollRadius);
+      const dirX = Math.sin(this.yaw);
+      const dirZ = Math.cos(this.yaw);
+      if (this.rollRadius >= this.minLaunchRollRadius) {
+        cb.spawnBoulder(this, ball.x, ball.y, ball.z, dirX, dirZ, r);
+        this.stopRolling(null, false);
+      } else {
+        cb.emit({
+          type: 'burst',
+          x: ball.x,
+          y: ball.y,
+          z: ball.z,
+          radius: r,
+          awayX: dirX,
+          awayZ: dirZ,
+          chunks: 8,
+          speedScale: 0.45,
+          life: 0.4,
+        });
+        this.stopRolling(field, true);
+      }
+    }
+    this.prevRollHeld = input.rollHeld;
 
     // 3) Build edge & pulses (E / RB)
     const canBuild = input.buildHeld && !this.rolling && !this.celebrating && !this.packing && this.stunLeft <= 0;
@@ -599,21 +681,36 @@ export class FighterSim {
       }
     }
 
-    // 5) Throw / Boulder launch (LMB / RT)
-    if (input.throwHeld && !this.prevThrowHeld) {
-      if (this.rolling) {
+    // 5) Throw / Bot boulder launch (LMB / RT)
+    if (this.rolling) {
+      this.isChargingThrow = false;
+      this.chargeElapsed = 0;
+      if (botLaunchingNow) {
         const ball = this.getRollBallPosition();
         const r = Math.max(this.rollRadius, this.minRollRadius);
         const dirX = Math.sin(this.yaw);
         const dirZ = Math.cos(this.yaw);
         cb.spawnBoulder(this, ball.x, ball.y, ball.z, dirX, dirZ, r);
         this.stopRolling(null, false);
-      } else if (!this.celebrating && this.stunLeft <= 0 && !this.packing && !this.building) {
-        this.isChargingThrow = true;
-        this.chargeElapsed = 0;
+      }
+    } else if (input.throwHeld && !this.prevThrowHeld) {
+      if (!this.celebrating && this.stunLeft <= 0 && !this.packing && !this.building) {
+        if (this.snowballs <= 0) {
+          this.emptyThrowHintTimer = 1.0;
+          this.isChargingThrow = false;
+          this.chargeElapsed = 0;
+        } else {
+          this.isChargingThrow = true;
+          this.chargeElapsed = 0;
+        }
       }
     } else if (input.throwHeld && this.isChargingThrow) {
-      this.chargeElapsed += dt;
+      if (this.celebrating || this.stunLeft > 0 || this.packing || this.building || this.snowballs <= 0) {
+        this.isChargingThrow = false;
+        this.chargeElapsed = 0;
+      } else {
+        this.chargeElapsed += dt;
+      }
     } else if (!input.throwHeld && this.prevThrowHeld && this.isChargingThrow) {
       const wasWoundUp = this.isWindingUp();
       const charge = wasWoundUp ? this.getThrowCharge() : HEATER_CHARGE;
@@ -623,6 +720,8 @@ export class FighterSim {
         this.snowballs--;
         this.throwCount++;
         this.lastThrowWasWoundUp = wasWoundUp;
+        this.throwAnimTimer = 0.36;
+        this.yaw = this.aimYaw;
         const launch = this.computeThrow(field, charge);
         cb.spawnSnowball(this, launch);
         cb.emit({
@@ -699,15 +798,34 @@ export class FighterSim {
    * Mirrors `step()` movement, slope sliding, jumping, and terrain hugging without mutating `field` or emitting events.
    */
   stepPredictedLocomotion(dt: number, input: FighterInput, field: SnowFieldSim): void {
+    if (this.emptyThrowHintTimer > 0) {
+      this.emptyThrowHintTimer = Math.max(0, this.emptyThrowHintTimer - dt);
+    }
+    if (this.throwAnimTimer > 0) {
+      this.throwAnimTimer = Math.max(0, this.throwAnimTimer - dt);
+    }
     if (dt <= 0 || this.knockedOut || this.capturedByBoulderId !== null || this.celebrating) {
       this.prevJumpPressed = input.jumpPressed;
+      this.prevPredThrowHeld = input.throwHeld;
       return;
     }
     if (this.stunLeft > 0) {
       this.stunLeft = Math.max(0, this.stunLeft - dt);
     }
+    if (input.throwHeld && !this.prevPredThrowHeld && this.snowballs <= 0 && !this.rolling && !this.packing && !this.building && this.stunLeft <= 0) {
+      this.emptyThrowHintTimer = 1.0;
+    }
+    this.prevPredThrowHeld = input.throwHeld;
     if (!this.rolling && this.stunLeft <= 0 && input.hasAim) {
       this.aimYaw = input.aimYaw;
+      if (input.aimTargetX !== undefined && input.aimTargetZ !== undefined) {
+        this.aimTargetX = input.aimTargetX;
+        this.aimTargetZ = input.aimTargetZ;
+        this.aimDist = input.aimDist ?? Math.hypot(input.aimTargetX - this.x, input.aimTargetZ - this.z);
+        this.hasAimTarget = true;
+      } else {
+        this.hasAimTarget = false;
+      }
     }
     this.integrateLocomotion(dt, input, field);
   }
@@ -750,8 +868,26 @@ export class FighterSim {
     }
 
     if (!this.celebrating && this.stunLeft <= 0) {
-      const maxRotRate = ((this.rolling ? this.rollBodyTurnRateDeg : 1080) * Math.PI) / 180;
-      this.yaw = stepTowardsAngle(this.yaw, this.aimYaw, maxRotRate * dt);
+      if (this.rolling) {
+        const maxRotRate = (this.rollBodyTurnRateDeg * Math.PI) / 180;
+        this.yaw = stepTowardsAngle(this.yaw, this.aimYaw, maxRotRate * dt);
+      } else if (
+        this.isChargingThrow ||
+        this.throwAnimTimer > 0 ||
+        this.packing ||
+        this.building ||
+        (this.isHuman && input.throwHeld && this.snowballs > 0)
+      ) {
+        const maxRotRate = (1440 * Math.PI) / 180;
+        this.yaw = stepTowardsAngle(this.yaw, this.aimYaw, maxRotRate * dt);
+      } else {
+        const mLen = Math.hypot(input.moveX, input.moveZ);
+        if (mLen > 0.05) {
+          const moveYaw = Math.atan2(input.moveX, input.moveZ);
+          const maxRotRate = (1080 * Math.PI) / 180;
+          this.yaw = stepTowardsAngle(this.yaw, moveYaw, maxRotRate * dt);
+        }
+      }
     }
 
     if (this.stunLeft > 0) {

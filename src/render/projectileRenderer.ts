@@ -192,7 +192,7 @@ export class ProjectileRenderer {
     } else {
       const winding = fighter.isWindingUp();
       const charge = winding ? fighter.getThrowCharge() : HEATER_CHARGE;
-      maxLen = winding ? 100 : 5.0;
+      maxLen = winding ? 100 : fighter.hasAimTarget ? THREE.MathUtils.clamp(fighter.aimDist - 0.55, 1.2, 6.5) : 5.0;
       pts = predictThrowPath(world.field, world.fighters, fighter, charge, maxLen);
     }
 

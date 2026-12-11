@@ -93,6 +93,8 @@ export interface NetBoulderSnap {
 
 export interface NetWorldSnap {
   seq: number;
+  phaseSeq: number;
+  matchSeq: number;
   room: string;
   isPublic: boolean;
   hostId: string | null;
@@ -133,9 +135,22 @@ export type ClientMsg =
   | { t: 'vote'; mode: OnlineMatchMode | null }
   | { t: 'start'; mode?: OnlineMatchMode }
   | { t: 'lobby' }
+  | { t: 'return_to_menu' }
   | { t: 'rematch' }
   | { t: 'name'; name: string }
   | { t: 'ping'; c: number };
+
+export interface NetRoomStateMsg {
+  t: 'room_state';
+  phaseSeq: number;
+  matchSeq: number;
+  phase: OnlinePhase;
+  matchMode: OnlineMatchMode;
+  hostId: string | null;
+  countdown: number | null;
+  round: number;
+  tod: number;
+}
 
 export type ServerMsg =
   | {
@@ -147,6 +162,7 @@ export type ServerMsg =
       snowOps: SnowEditOp[];
       snap: NetWorldSnap;
     }
+  | NetRoomStateMsg
   | { t: 'snap'; snap: NetWorldSnap }
   | { t: 'snow_full'; ops: SnowEditOp[] }
   | { t: 'pong'; c: number; s: number }

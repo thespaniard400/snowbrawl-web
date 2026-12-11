@@ -185,6 +185,18 @@ export class SnowFieldSim {
     }
   }
 
+  /**
+   * Perimeter lock & attenuation:
+   * - Outermost border ring (x=0, x=gridN, z=0, z=gridN) stays strictly pinned at 0.
+   * - 1-ring-inward is smoothly attenuated (0.35x delta) so edge crashes never pull the border lip up.
+   */
+  private edgeScale(x: number, z: number): number {
+    const edgeDist = Math.min(x, this.gridN - x, z, this.gridN - z);
+    if (edgeDist <= 0) return 0;
+    if (edgeDist === 1) return 0.35;
+    return 1;
+  }
+
   applyBrush(
     wx: number,
     wz: number,
@@ -208,16 +220,23 @@ export class SnowFieldSim {
         const dist = Math.hypot(cellX - wx, cellZ - wz);
         if (dist > radius) continue;
 
+        const i = z * this.side + x;
+        const scale = this.edgeScale(x, z);
+        if (scale === 0) {
+          this.heights[i] = 0;
+          continue;
+        }
+
         const t = clamp(dist / radius, 0, 1);
         const bowl = (1 - t * t) * (1 - t * t);
-        const i = z * this.side + x;
         const ht = this.heights[i];
         let newHt: number;
         if (delta >= 0) {
-          newHt = ht + delta * Math.sqrt(1 - t * t);
+          newHt = ht + delta * scale * Math.sqrt(1 - t * t);
         } else {
           const floorHere = floorRim + (floorCenter - floorRim) * bowl;
-          newHt = Math.min(ht, Math.max(ht + delta * bowl, floorHere));
+          const effFloor = floorHere < 0 ? floorHere * scale : floorHere;
+          newHt = Math.min(ht, Math.max(ht + delta * scale * bowl, effFloor));
         }
         this.heights[i] = clamp(newHt, this.minHeight, this.maxHeight);
       }
@@ -286,18 +305,24 @@ export class SnowFieldSim {
         const d = Math.hypot(px - (ax + abx * t), pz - (az + abz * t));
         if (d >= reach) continue;
 
+        const i = z * this.side + x;
+        const scale = this.edgeScale(x, z);
+        if (scale === 0) {
+          this.heights[i] = 0;
+          continue;
+        }
+
         const u = d <= halfThickness ? 0 : (d - halfThickness) / Math.max(edge, 0.01);
         const bell = (1 - u * u) * (1 - u * u);
         const alongFromEnd = Math.min(t, 1 - t) * abLen;
         const taper = 0.78 + 0.22 * smoothstep(0, 0.7, alongFromEnd);
         // Scale matches UE PerlinNoise2D(W_cm * 0.021) = W_m * 2.1
         const lumps = 1 + 0.07 * perlin2D(px * 2.1, pz * 2.1);
-        const target = Math.min(height * bell * taper * lumps, this.maxHeight);
+        const target = Math.min(height * bell * taper * lumps * scale, this.maxHeight);
 
-        const i = z * this.side + x;
         const ht = this.heights[i];
         if (target > ht) {
-          this.heights[i] = Math.min(target, ht + step);
+          this.heights[i] = Math.min(target, ht + step * scale);
         }
       }
     }
@@ -375,7 +400,7 @@ export class SnowFieldSim {
     return count * this.cellSize * this.cellSize;
   }
 
-  /** Isotropic Jacobi 3x3 Gaussian smoothing (covers boundary cells too, zero directional bias). */
+  /** Isotropic Jacobi 3x3 Gaussian smoothing (preserves pinned border ring and attenuates 1-ring-inward). */
   private smoothCells(x0: number, x1: number, z0: number, z1: number, passes: number): void {
     const sx0 = clamp(x0, 0, this.gridN) | 0;
     const sx1 = clamp(x1, 0, this.gridN) | 0;
@@ -385,11 +410,22 @@ export class SnowFieldSim {
     for (let pass = 0; pass < passes; pass++) {
       for (let z = sz0; z <= sz1; z++) {
         for (let x = sx0; x <= sx1; x++) {
+          const scale = this.edgeScale(x, z);
+          if (scale === 0) {
+            this.smoothScratch[z * this.side + x] = 0;
+            continue;
+          }
           const sum =
             4 * this.h(x, z) +
             2 * (this.h(x - 1, z) + this.h(x + 1, z) + this.h(x, z - 1) + this.h(x, z + 1)) +
             (this.h(x - 1, z - 1) + this.h(x + 1, z - 1) + this.h(x - 1, z + 1) + this.h(x + 1, z + 1));
-          this.smoothScratch[z * this.side + x] = sum / 16;
+          const avg = sum / 16;
+          if (scale < 1) {
+            const cur = this.heights[z * this.side + x];
+            this.smoothScratch[z * this.side + x] = cur + (avg - cur) * scale;
+          } else {
+            this.smoothScratch[z * this.side + x] = avg;
+          }
         }
       }
       for (let z = sz0; z <= sz1; z++) {

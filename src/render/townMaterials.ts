@@ -36,6 +36,7 @@ export interface TownMaterialBank {
   roadMaterials: Record<string, THREE.MeshStandardMaterial>;
   windowGlowUniform: { value: number };
   signGlowUniform: { value: number };
+  christmasTimeUniform: { value: number };
   uvBuildingMaterials: THREE.MeshStandardMaterial[];
 }
 
@@ -183,6 +184,7 @@ export async function loadTownMaterials(): Promise<TownMaterialBank> {
   const loader = new THREE.TextureLoader();
   const windowGlowUniform = { value: 0.25 };
   const signGlowUniform = { value: 0.12 };
+  const christmasTimeUniform = { value: 0 };
 
   const texSetNames = [...new Set(Object.values(BUILDING_SLOTS).map((s) => s.texSet))];
   const texSets: Record<string, { mask: THREE.Texture; normal: THREE.Texture }> = {};
@@ -256,7 +258,7 @@ export async function loadTownMaterials(): Promise<TownMaterialBank> {
     applyPaintedRoadOverlay(roadMaterials[surf], paintedRoadTex, snowFloor);
   }
 
-  return { buildingSlots, roadMaterials, windowGlowUniform, signGlowUniform, uvBuildingMaterials: [] };
+  return { buildingSlots, roadMaterials, windowGlowUniform, signGlowUniform, christmasTimeUniform, uvBuildingMaterials: [] };
 }
 
 /**

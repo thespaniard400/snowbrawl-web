@@ -1,7 +1,7 @@
 import { createIdleInput, FighterInput, FighterSim } from './fighter';
 import { SeededRng } from './rng';
 
-export type MenuLobberState = 'duck' | 'peek' | 'charge' | 'pack';
+export type MenuLobberState = 'duck' | 'peek' | 'charge' | 'pack' | 'return';
 
 export interface MenuLobberConfig {
   homeX: number;
@@ -33,6 +33,10 @@ export class MenuLobberController {
   private peekIdx = 0;
   private aimJitter = 0;
 
+  capturedByBoulderId: number | null = null;
+  knockedOutTimer = 0;
+  readonly knockedOutDuration = 1.2;
+
   constructor(cfg: MenuLobberConfig) {
     this.cfg = cfg;
     this.rng = new SeededRng(cfg.seed);
@@ -40,6 +44,19 @@ export class MenuLobberController {
   }
 
   step(dt: number, self: FighterSim, fighters: readonly FighterSim[]): FighterInput {
+    this.capturedByBoulderId = self.capturedByBoulderId;
+    if (self.knockedOut) {
+      if (self.capturedByBoulderId === null) {
+        this.knockedOutTimer += dt;
+      } else {
+        this.knockedOutTimer = 0;
+      }
+      this.state = 'return';
+      this.stateElapsed = 0;
+      return createIdleInput(self.aimYaw);
+    }
+    this.knockedOutTimer = 0;
+
     const rival = fighters.find((f) => f.id === this.cfg.targetId);
     const rx = rival ? rival.x - self.x : -self.x;
     const rz = rival ? rival.z - self.z : 0;
@@ -49,6 +66,25 @@ export class MenuLobberController {
     out.hasAim = true;
 
     this.stateElapsed += dt;
+
+    if (this.state === 'return') {
+      const dx = this.cfg.homeX - self.x;
+      const dz = this.cfg.homeZ - self.z;
+      const d = Math.hypot(dx, dz);
+      if (d > 0.35) {
+        out.moveX = (dx / d) * 0.92;
+        out.moveZ = (dz / d) * 0.92;
+        out.aimYaw = Math.atan2(dx, dz);
+        if (d > 1.8 && Math.floor(this.stateElapsed * 1.35) > Math.floor((this.stateElapsed - dt) * 1.35)) {
+          out.jumpPressed = true;
+        }
+        return out;
+      }
+      this.state = 'duck';
+      this.stateElapsed = 0;
+      this.timer = this.rng.uniform(0.35, 0.75);
+      return out;
+    }
 
     // Refill snowball pouch behind cover when empty
     if (this.state !== 'charge' && this.state !== 'pack' && self.snowballs <= 0) {
@@ -81,6 +117,13 @@ export class MenuLobberController {
       const dx = this.cfg.homeX - self.x;
       const dz = this.cfg.homeZ - self.z;
       const d = Math.hypot(dx, dz);
+      if (d > 1.2) {
+        this.state = 'return';
+        this.stateElapsed = 0;
+        out.moveX = (dx / d) * 0.92;
+        out.moveZ = (dz / d) * 0.92;
+        return out;
+      }
       if (d > 0.28) {
         out.moveX = dx / d;
         out.moveZ = dz / d;

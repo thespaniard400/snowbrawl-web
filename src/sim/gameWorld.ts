@@ -39,6 +39,7 @@ export class GameWorld {
   roundTimeLeft = 120;
   roundElapsed = 0;
   phaseElapsed = 0;
+  roundEndTod = 0;
   autoReviveSeconds = 3.5;
 
   private nextEntityId = 1;
@@ -57,9 +58,15 @@ export class GameWorld {
 
   get desiredTodClock(): number {
     if (this.mode === 'menu' || this.mode === 'practice') return 0;
-    const base = Math.min(2, Math.max(0, this.round - 1));
-    const progress = Math.min(1, Math.max(0, this.roundElapsed / 75));
-    return base < 2 ? base + progress * 0.82 : 2.0 + progress * 0.32;
+    const tStart = (Math.max(1, this.round) - 1) % 3;
+    if (this.matchPhase === 'playing') {
+      const progress = Math.min(1, Math.max(0, this.roundElapsed / this.roundTimeLimit));
+      return (tStart + progress) % 3;
+    }
+    const endTod = Math.max(tStart, Math.min(tStart + 1, this.roundEndTod));
+    const p = Math.min(1, Math.max(0, this.phaseElapsed / 3.2));
+    const u = p * p * (3 - 2 * p);
+    return (endTod + (tStart + 1 - endTod) * u) % 3;
   }
 
   get isWarmup(): boolean {
@@ -145,6 +152,7 @@ export class GameWorld {
     this.roundTimeLeft = this.roundTimeLimit;
     this.roundElapsed = 0;
     this.phaseElapsed = 0;
+    this.roundEndTod = 0;
 
     if (mode === 'menu') {
       this.matchPhase = 'menu';
@@ -254,6 +262,7 @@ export class GameWorld {
     this.roundTimeLeft = this.roundTimeLimit;
     this.roundElapsed = 0;
     this.phaseElapsed = 0;
+    this.roundEndTod = (Math.max(1, this.round) - 1) % 3;
     this.lastRoundWinner = -1;
     this.snowballs.length = 0;
     this.boulders.length = 0;
@@ -285,6 +294,8 @@ export class GameWorld {
   }
 
   private endRound(winner: -1 | 0 | 1): void {
+    const tStart = (Math.max(1, this.round) - 1) % 3;
+    this.roundEndTod = tStart + Math.min(1, Math.max(0, this.roundElapsed / this.roundTimeLimit));
     this.lastRoundWinner = winner;
     if (winner === 0 || winner === 1) {
       this.teamWins[winner]++;
@@ -344,14 +355,10 @@ export class GameWorld {
         inp = createIdleInput(f.aimYaw);
       }
 
-      const prevHits = f.hitsTaken;
+      f.warmupMode = this.isWarmup;
       f.step(clampedDt, inp, this.field, cb);
 
-      // Menu warmup: snowball puffs hit kids without knocking them out!
-      if (this.isWarmup) {
-        if (f.hitsTaken > prevHits) f.hitsTaken = 0;
-        if (f.knockedOut) f.revive(this.field, f.x, f.z, f.yaw);
-      } else if (this.mode === 'practice' && this.autoReviveSeconds > 0 && f.knockedOut && f.capturedByBoulderId === null && f.koTimer >= this.autoReviveSeconds) {
+      if (!this.isWarmup && this.mode === 'practice' && this.autoReviveSeconds > 0 && f.knockedOut && f.capturedByBoulderId === null && f.koTimer >= this.autoReviveSeconds) {
         f.revive(this.field);
       }
     }

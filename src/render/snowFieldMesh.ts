@@ -314,14 +314,67 @@ normal = normalize((viewMatrix * vec4(snowBentWs, 0.0)).xyz);`
   return { material, uniforms };
 }
 
+function createPerimeterSkirtGeometry(halfExtent: number): THREE.BufferGeometry {
+  const topY = 0.02;
+  const botY = -0.35;
+  const height = topY - botY;
+  const cy = (topY + botY) * 0.5;
+  const inner = halfExtent - 0.02;
+  const outer = halfExtent + 0.2;
+  const thick = outer - inner;
+  const mid = (inner + outer) * 0.5;
+
+  const specs: Array<[number, number, number, number, number, number]> = [
+    [2 * outer, height, thick, 0, cy, -mid], // South (-Z)
+    [2 * outer, height, thick, 0, cy, mid],  // North (+Z)
+    [thick, height, 2 * inner, -mid, cy, 0], // West (-X)
+    [thick, height, 2 * inner, mid, cy, 0],  // East (+X)
+  ];
+
+  const posParts: number[] = [];
+  const nrmParts: number[] = [];
+  const uvParts: number[] = [];
+  const idxParts: number[] = [];
+  let vertOffset = 0;
+
+  for (const [sx, sy, sz, cx, cyBar, cz] of specs) {
+    const box = new THREE.BoxGeometry(sx, sy, sz);
+    box.translate(cx, cyBar, cz);
+    const pos = box.getAttribute('position') as THREE.BufferAttribute;
+    const nrm = box.getAttribute('normal') as THREE.BufferAttribute;
+    const idx = box.getIndex()!;
+
+    for (let i = 0; i < pos.count; i++) {
+      posParts.push(pos.getX(i), pos.getY(i), pos.getZ(i));
+      nrmParts.push(nrm.getX(i), nrm.getY(i), nrm.getZ(i));
+      uvParts.push(-1, -1); // disable arena decal sampling on perimeter skirt
+    }
+    for (let i = 0; i < idx.count; i++) {
+      idxParts.push(idx.getX(i) + vertOffset);
+    }
+    vertOffset += pos.count;
+    box.dispose();
+  }
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(posParts, 3));
+  geom.setAttribute('normal', new THREE.Float32BufferAttribute(nrmParts, 3));
+  geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvParts, 2));
+  geom.setIndex(idxParts);
+  geom.computeBoundingSphere();
+  return geom;
+}
+
 /**
  * Dynamic 128x128 deformable snow BufferGeometry synced to SnowFieldSim.
- * Includes contour-aligned quad diagonals and a 4-sided perimeter skirt (-2.6 m)
+ * Includes contour-aligned quad diagonals, a 4-sided dynamic skirt (-2.6 m),
+ * and a grounded outer perimeter snow skirt rim (y = 0.02 down to -0.35 m)
  * so raising snow near the field edge never exposes the arena underside.
  */
 export class SnowFieldMesh {
   readonly sim: SnowFieldSim;
   readonly mesh: THREE.Mesh;
+  readonly perimeterSkirt: THREE.Mesh;
   readonly geometry: THREE.BufferGeometry;
   readonly decals: SnowDecalOverlay;
   readonly material: THREE.MeshStandardMaterial;
@@ -457,6 +510,12 @@ export class SnowFieldMesh {
     this.mesh.name = 'SnowField';
     this.mesh.castShadow = true;
     this.mesh.receiveShadow = true;
+
+    this.perimeterSkirt = new THREE.Mesh(createPerimeterSkirtGeometry(sim.halfExtent), this.material);
+    this.perimeterSkirt.name = 'SnowFieldPerimeterSkirt';
+    this.perimeterSkirt.castShadow = false;
+    this.perimeterSkirt.receiveShadow = true;
+    this.mesh.add(this.perimeterSkirt);
   }
 
   sync(): void {

@@ -15,23 +15,36 @@ interface VehicleSpec {
 interface CarVisual {
   carId: number;
   instMesh: THREE.InstancedMesh;
+  lightAttr: THREE.InstancedBufferAttribute;
   meshMatrix: THREE.Matrix4;
   yOffset: number;
+  frontZ: number;
+}
+
+interface CarInstEntry {
+  instMesh: THREE.InstancedMesh;
+  lightAttr: THREE.InstancedBufferAttribute;
 }
 
 interface VehicleTemplate {
   geometry: THREE.BufferGeometry;
   material: THREE.Material | THREE.Material[];
+  maskTexture: THREE.Texture;
   meshMatrix: THREE.Matrix4;
   yBaseOffset: number;
+  frontZ: number;
 }
-
-const TAIL_BRIGHT = new THREE.Color(0xff2b2b);
-const TAIL_DIM = new THREE.Color(0x5c0909);
 
 interface SignalPoleVisual {
   ewLampMat: THREE.MeshBasicMaterial;
   nsLampMat: THREE.MeshBasicMaterial;
+}
+
+interface LightUniforms {
+  uHeadlightGlow: { value: number };
+  uTaillightIdle: { value: number };
+  uSirenGlow: { value: number };
+  uTime: { value: number };
 }
 
 const SIGNAL_COLORS: Record<SignalAspect, number> = {
@@ -40,42 +53,230 @@ const SIGNAL_COLORS: Record<SignalAspect, number> = {
   red: 0xef4444,
 };
 
+function smoothstepJS(edge0: number, edge1: number, x: number): number {
+  const denom = edge1 - edge0;
+  if (Math.abs(denom) < 1e-6) return x < edge0 ? 0 : 1;
+  const t = Math.max(0, Math.min(1, (x - edge0) / denom));
+  return t * t * (3 - 2 * t);
+}
+
+const HEADLIGHT_TINTS = [0xffdfa6, 0xffefc8, 0xfff6e0, 0xe8f2ff] as const;
+
+/**
+ * Generates an organic dual-lamp rounded headlight pool texture for ground projection ahead of each car.
+ */
+function createHeadlightBeamTexture(): THREE.CanvasTexture {
+  const w = 128;
+  const h = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const img = ctx.createImageData(w, h);
+    const data = img.data;
+    for (let y = 0; y < h; y++) {
+      // t=0 (y=0, v=1) is tucked right under the front bumper; t=1 (y=h-1, v=0) is the far edge
+      const t = y / (h - 1);
+      const frontFade = smoothstepJS(0.0, 0.10, t);
+      const distFade = Math.pow(1.0 - t, 2.05);
+      const lampOff = 0.17 + 0.09 * t;
+      const sigmaU = 0.12 + 0.13 * t;
+      const invTwoSigmaSq = 1.0 / (2.0 * sigmaU * sigmaU);
+      const rxDenom = 0.42 + 0.06 * t;
+      const ry = Math.max(0, t - 0.10) / 0.90;
+
+      for (let x = 0; x < w; x++) {
+        const u = x / (w - 1);
+        const dL = u - (0.5 - lampOff);
+        const dR = u - (0.5 + lampOff);
+        const gL = Math.exp(-dL * dL * invTwoSigmaSq);
+        const gR = Math.exp(-dR * dR * invTwoSigmaSq);
+        const lobes = 1.0 - (1.0 - gL * 0.78) * (1.0 - gR * 0.78);
+        const rx = (u - 0.5) / rxDenom;
+        const radialFade = smoothstepJS(1.0, 0.32, Math.hypot(rx, ry));
+        const intensity = Math.min(1.0, lobes * frontFade * distFade * radialFade * 1.25);
+
+        const idx = (y * w + x) * 4;
+        data[idx] = 255;
+        data[idx + 1] = 248;
+        data[idx + 2] = 224;
+        data[idx + 3] = Math.round(intensity * 255);
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Builds a single merged BufferGeometry containing:
+ * 1. Wide close-range ground light pool (3.3m at bumper z=-0.35 to 4.7m at z=+4.85)
+ * 2. Soft low-beam nose wash sheet (z=-0.05 y=0.46 to z=+3.10 y=0.04)
+ */
+function createHeadlightBeamGeometry(): THREE.BufferGeometry {
+  const positions = new Float32Array([
+    // Quad 1: Ground pool (z=-0.35 near bumper v=1, z=4.85 far v=0)
+    -1.65, 0.0, -0.35,
+     1.65, 0.0, -0.35,
+    -2.35, 0.0,  4.85,
+     2.35, 0.0,  4.85,
+    // Quad 2: Soft angled volumetric beam sheet (z=-0.05 y=0.46 v=1, z=3.10 y=0.04 v=0)
+    -1.25, 0.46, -0.05,
+     1.25, 0.46, -0.05,
+    -1.85, 0.04,  3.10,
+     1.85, 0.04,  3.10,
+  ]);
+  const uvs = new Float32Array([
+    0, 1,  1, 1,  0, 0,  1, 0,
+    0, 1,  1, 1,  0, 0,  1, 0,
+  ]);
+  const colors = new Float32Array([
+    1.0, 1.0, 1.0,   1.0, 1.0, 1.0,   1.0, 1.0, 1.0,   1.0, 1.0, 1.0,
+    0.20, 0.20, 0.20, 0.20, 0.20, 0.20, 0.20, 0.20, 0.20, 0.20, 0.20, 0.20,
+  ]);
+  const indices = [
+    0, 2, 1,  1, 2, 3,
+    4, 6, 5,  5, 6, 7,
+  ];
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geom.setIndex(indices);
+  return geom;
+}
+
+function patchVehicleMaterial(
+  srcMat: THREE.Material,
+  modelName: string,
+  maskTexture: THREE.Texture,
+  uniforms: LightUniforms
+): THREE.Material {
+  if (!(srcMat instanceof THREE.MeshStandardMaterial)) {
+    return srcMat;
+  }
+  const isFiretruck = modelName === 'car_firetruck';
+  const mat = srcMat.clone();
+  mat.customProgramCacheKey = () => (isFiretruck ? 'car_lights_firetruck_v1' : 'car_lights_std_v1');
+
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uLightMask = { value: maskTexture };
+    shader.uniforms.uHeadlightGlow = uniforms.uHeadlightGlow;
+    shader.uniforms.uTaillightIdle = uniforms.uTaillightIdle;
+    shader.uniforms.uSirenGlow = uniforms.uSirenGlow;
+    shader.uniforms.uTime = uniforms.uTime;
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+attribute vec2 aCarLight;
+varying vec2 vCarLight;
+varying vec2 vCarUv;`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+vCarLight = aCarLight;
+vCarUv = uv;`
+      );
+
+    const sirenBColor = isFiretruck ? 'vec3(3.0, 2.25, 0.95)' : 'vec3(0.18, 0.48, 3.6)';
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+uniform sampler2D uLightMask;
+uniform float uHeadlightGlow;
+uniform float uTaillightIdle;
+uniform float uSirenGlow;
+uniform float uTime;
+varying vec2 vCarLight;
+varying vec2 vCarUv;`
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+vec4 carMask = texture2D(uLightMask, vCarUv);
+float carSiren = step(3.5, vCarLight.x);
+float remLight = vCarLight.x - carSiren * 4.0;
+float carCrashed = step(1.5, remLight);
+float carBrake = clamp(remLight - carCrashed * 2.0, 0.0, 1.0);
+float carFlicker = mix(1.0, 0.22 + 0.18 * sin(uTime * 23.0 + vCarLight.y * 19.0), carCrashed);
+
+float mHead = carMask.r;
+float mTail = carMask.g;
+float mSirenA = carMask.b;
+// Alpha encodes secondary emergency pod as (255 - 200*sirenB)/255 so alpha is never 0
+float mSirenB = clamp((1.0 - carMask.a) * (255.0 / 200.0), 0.0, 1.0);
+
+vec3 headEmit = vec3(1.0, 0.92, 0.72) * (mHead * uHeadlightGlow * 2.5 * carFlicker);
+vec3 tailEmit = vec3(1.0, 0.11, 0.08) * (mTail * (uTaillightIdle + carBrake * 1.6));
+
+float sirenPhase = fract(uTime * 2.35 + vCarLight.y);
+float flashA = step(sirenPhase, 0.46) * (0.20 + 0.80 * pow(sin(sirenPhase * 13.66), 2.0));
+float flashB = step(0.50, sirenPhase) * step(sirenPhase, 0.96) * (0.20 + 0.80 * pow(sin((sirenPhase - 0.50) * 13.66), 2.0));
+vec3 sirenEmit = (vec3(3.2, 0.16, 0.10) * (mSirenA * flashA) + ${sirenBColor} * (mSirenB * flashB)) * (uSirenGlow * carSiren);
+
+totalEmissiveRadiance += headEmit + tailEmit + sirenEmit;`
+      );
+  };
+  return mat;
+}
+
 /**
  * Renders 24 interactive vehicles as batched THREE.InstancedMesh groups (1 per
- * vehicle model + shared headlight/taillight instanced meshes) plus 4 corner
- * intersection traffic lights synced live with TownTrafficSim.
+ * vehicle model with baked UV emissive light masks + 1 batched ground headlight
+ * beam InstancedMesh) plus 4 corner intersection traffic lights synced live with
+ * TownTrafficSim.
  */
 export class TownTrafficRenderer {
   readonly group = new THREE.Group();
   private readonly carVisuals = new Map<number, CarVisual>();
-  private readonly carInstMeshes: THREE.InstancedMesh[] = [];
+  private readonly carInstEntries: CarInstEntry[] = [];
   private readonly modelCursors = new Map<THREE.InstancedMesh, number>();
   private readonly cullOffscreen: boolean;
-  private headInst: THREE.InstancedMesh | null = null;
-  private tailInst: THREE.InstancedMesh | null = null;
+  private readonly uniforms: LightUniforms = {
+    uHeadlightGlow: { value: 0 },
+    uTaillightIdle: { value: 0.08 },
+    uSirenGlow: { value: 0.55 },
+    uTime: { value: 0 },
+  };
+  private beamInst: THREE.InstancedMesh | null = null;
+  private beamMat: THREE.MeshBasicMaterial | null = null;
   private shadowProxyInst: THREE.InstancedMesh | null = null;
   private readonly signalPoles: SignalPoleVisual[] = [];
   private readonly scratchRoot = new THREE.Object3D();
   private readonly scratchBody = new THREE.Object3D();
-  private readonly scratchLamp = new THREE.Object3D();
+  private readonly scratchProxy = new THREE.Object3D();
+  private readonly scratchBeam = new THREE.Object3D();
+  private readonly scratchBeamColor = new THREE.Color();
   private readonly scratchCarMatrix = new THREE.Matrix4();
+  private readonly zeroMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
 
   private constructor(cullOffscreen: boolean) {
     this.group.name = 'TownTraffic';
     this.cullOffscreen = cullOffscreen;
     this.scratchRoot.add(this.scratchBody);
-    this.scratchBody.add(this.scratchLamp);
+    this.scratchBody.add(this.scratchProxy);
   }
 
   static async create(traffic: TownTrafficSim, useMobileLods = false): Promise<TownTrafficRenderer> {
     const inst = new TownTrafficRenderer(useMobileLods);
     const loader = await getGltfLoader();
+    const texLoader = new THREE.TextureLoader();
 
     const specRes = await fetch('./assets/vehicles/specs.json');
     const specs = (await specRes.json()) as VehicleSpec[];
     const specMap = new Map<string, VehicleSpec>(specs.map((s) => [s.name, s]));
 
-    // Load all 7 vehicle templates once and capture mesh local-to-body matrix
+    // Load all 7 vehicle templates + baked UV light masks once and capture mesh local-to-body matrix
     // (avoid BufferGeometry.applyMatrix4 because GLBs use KHR_mesh_quantization Int16 attributes)
     const uniqueNames = Array.from(new Set(traffic.cars.map((c) => c.modelName)));
     const templates = new Map<string, VehicleTemplate>();
@@ -83,7 +284,18 @@ export class TownTrafficRenderer {
     await Promise.all(
       uniqueNames.map(async (name) => {
         const suffix = useMobileLods ? '_lod' : '';
-        const gltf = await loader.loadAsync(`./assets/vehicles/${name}${suffix}.glb`);
+        const [gltf, maskTexture] = await Promise.all([
+          loader.loadAsync(`./assets/vehicles/${name}${suffix}.glb`),
+          texLoader.loadAsync(`./assets/vehicles/masks/${name}_lights_mask.webp`),
+        ]);
+        maskTexture.flipY = false;
+        maskTexture.colorSpace = THREE.NoColorSpace;
+        maskTexture.wrapS = THREE.ClampToEdgeWrapping;
+        maskTexture.wrapT = THREE.ClampToEdgeWrapping;
+        maskTexture.minFilter = THREE.LinearMipmapLinearFilter;
+        maskTexture.magFilter = THREE.LinearFilter;
+        maskTexture.needsUpdate = true;
+
         const model = gltf.scene;
         const spec = specMap.get(name);
         const scale = spec?.m_per_glb_unit ?? 4.0;
@@ -108,8 +320,10 @@ export class TownTrafficRenderer {
         templates.set(name, {
           geometry: mesh.geometry,
           material: mesh.material,
+          maskTexture,
           meshMatrix: mesh.matrixWorld.clone(),
           yBaseOffset,
+          frontZ: spec?.head_m?.[0] ?? 1.8,
         });
       })
     );
@@ -131,27 +345,31 @@ export class TownTrafficRenderer {
       0
     );
 
-    const lampGeom = new THREE.BoxGeometry(0.16, 0.12, 0.08);
-    const headMat = new THREE.MeshBasicMaterial({ color: 0xfff3c4 });
-    const tailMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-    const lampCount = Math.max(1, totalRenderCars * 2);
-
-    const headInst = new THREE.InstancedMesh(lampGeom, headMat, lampCount);
-    headInst.castShadow = false;
-    headInst.receiveShadow = false;
-    headInst.frustumCulled = false;
-
-    const tailInst = new THREE.InstancedMesh(lampGeom, tailMat, lampCount);
-    tailInst.castShadow = false;
-    tailInst.receiveShadow = false;
-    tailInst.frustumCulled = false;
-    for (let i = 0; i < lampCount; i++) {
-      tailInst.setColorAt(i, TAIL_DIM);
-    }
-
-    inst.headInst = headInst;
-    inst.tailInst = tailInst;
-    inst.group.add(headInst, tailInst);
+    // Batched ground headlight beam pools (additive soft cones ahead of each car nose)
+    const beamGeom = createHeadlightBeamGeometry();
+    const beamTex = createHeadlightBeamTexture();
+    const beamMat = new THREE.MeshBasicMaterial({
+      map: beamTex,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const beamInst = new THREE.InstancedMesh(beamGeom, beamMat, Math.max(1, totalRenderCars));
+    beamInst.castShadow = false;
+    beamInst.receiveShadow = false;
+    beamInst.frustumCulled = false;
+    beamInst.visible = false;
+    beamInst.renderOrder = 2;
+    inst.beamMat = beamMat;
+    inst.beamInst = beamInst;
+    inst.group.add(beamInst);
 
     const shadowProxyGeom = new THREE.BoxGeometry(1.75, 1.35, 3.65);
     const shadowProxyMat = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
@@ -170,19 +388,30 @@ export class TownTrafficRenderer {
       const tpl = templates.get(modelName);
       if (!tpl) continue;
 
-      const carInst = new THREE.InstancedMesh(tpl.geometry, tpl.material, modelCars.length);
+      const lightArray = new Float32Array(Math.max(1, modelCars.length) * 2);
+      const lightAttr = new THREE.InstancedBufferAttribute(lightArray, 2);
+      lightAttr.setUsage(THREE.DynamicDrawUsage);
+      tpl.geometry.setAttribute('aCarLight', lightAttr);
+
+      const patchedMaterial = Array.isArray(tpl.material)
+        ? tpl.material.map((m) => patchVehicleMaterial(m, modelName, tpl.maskTexture, inst.uniforms))
+        : patchVehicleMaterial(tpl.material, modelName, tpl.maskTexture, inst.uniforms);
+
+      const carInst = new THREE.InstancedMesh(tpl.geometry, patchedMaterial, modelCars.length);
       carInst.castShadow = false;
       carInst.receiveShadow = true;
       carInst.frustumCulled = false;
-      inst.carInstMeshes.push(carInst);
+      inst.carInstEntries.push({ instMesh: carInst, lightAttr });
       inst.group.add(carInst);
 
       for (const car of modelCars) {
         inst.carVisuals.set(car.id, {
           carId: car.id,
           instMesh: carInst,
+          lightAttr,
           meshMatrix: tpl.meshMatrix,
           yOffset: tpl.yBaseOffset,
+          frontZ: tpl.frontZ,
         });
       }
     }
@@ -198,6 +427,33 @@ export class TownTrafficRenderer {
     if (this.shadowProxyInst) {
       this.shadowProxyInst.castShadow = cast;
       this.shadowProxyInst.visible = cast;
+    }
+  }
+
+  /**
+   * Updates vehicle headlights, taillights, emergency sirens, and road headlight
+   * beams for the current time-of-day lighting state.
+   *
+   * @param headlightGlow 0..1 intensity of headlights (0 = day, ~0.6 = evening, 1 = night)
+   * @param nightFactor   0..1 overall darkness factor (0 = day, 1 = night)
+   * @param dt            frame delta time in seconds
+   */
+  setLighting(headlightGlow: number, nightFactor: number, dt: number): void {
+    const clampedGlow = Math.max(0, headlightGlow);
+    const clampedNight = THREE.MathUtils.clamp(nightFactor, 0, 1);
+
+    this.uniforms.uTime.value += dt;
+    this.uniforms.uHeadlightGlow.value = clampedGlow;
+    this.uniforms.uTaillightIdle.value = Math.max(0.08, clampedNight * 0.85 + clampedGlow * 0.25);
+    this.uniforms.uSirenGlow.value = Math.max(0.55, clampedNight * 0.65 + 0.55);
+
+    if (this.beamMat && this.beamInst) {
+      const beamAlpha =
+        clampedNight > 0.05
+          ? THREE.MathUtils.clamp(clampedNight * 0.50 + clampedGlow * 0.14, 0, 0.62)
+          : 0;
+      this.beamMat.opacity = beamAlpha;
+      this.beamInst.visible = beamAlpha > 0.005;
     }
   }
 
@@ -248,10 +504,10 @@ export class TownTrafficRenderer {
       sp.nsLampMat.color.setHex(nsCol);
     }
 
-    for (const instMesh of this.carInstMeshes) {
-      this.modelCursors.set(instMesh, 0);
+    for (const entry of this.carInstEntries) {
+      this.modelCursors.set(entry.instMesh, 0);
     }
-    let lampCursor = 0;
+    let beamCursor = 0;
     let shadowCursor = 0;
 
     for (const car of traffic.cars) {
@@ -273,46 +529,70 @@ export class TownTrafficRenderer {
       this.scratchCarMatrix.multiplyMatrices(this.scratchBody.matrixWorld, vis.meshMatrix);
       vis.instMesh.setMatrixAt(instIdx, this.scratchCarMatrix);
 
-      if (this.headInst && this.tailInst) {
-        const sxOffsets = [-0.68, 0.68];
-        for (let i = 0; i < 2; i++) {
-          const sx = sxOffsets[i];
-          this.scratchLamp.position.set(sx, 0.62 - vis.yOffset, 1.88);
-          this.scratchLamp.updateMatrixWorld();
-          this.headInst.setMatrixAt(lampCursor + i, this.scratchLamp.matrixWorld);
+      const brakeInt = car.braking ? 1.0 : 0.0;
+      const lightX = (car.sirenActive ? 4.0 : 0.0) + (car.state === 'crashed' ? 2.0 : 0.0) + brakeInt;
+      const phaseOffset = (car.id * 0.6180339) % 1.0;
+      vis.lightAttr.setXY(instIdx, lightX, phaseOffset);
 
-          this.scratchLamp.position.set(sx, 0.68 - vis.yOffset, -1.88);
-          this.scratchLamp.updateMatrixWorld();
-          this.tailInst.setMatrixAt(lampCursor + i, this.scratchLamp.matrixWorld);
-          this.tailInst.setColorAt(
-            lampCursor + i,
-            car.braking ? TAIL_BRIGHT : TAIL_DIM
+      if (this.beamInst) {
+        if (car.state === 'crashed') {
+          this.beamInst.setMatrixAt(beamCursor, this.zeroMatrix);
+          this.scratchBeamColor.setHex(0xffffff);
+          this.beamInst.setColorAt(beamCursor, this.scratchBeamColor);
+        } else {
+          const h1 = ((car.id * 73) % 100) / 100;
+          const h2 = ((car.id * 137) % 100) / 100;
+          const baseW =
+            car.modelName === 'car_firetruck' || car.modelName === 'car_pickup_orange'
+              ? 1.06
+              : car.modelName === 'car_red'
+                ? 0.94
+                : 1.0;
+          const baseL =
+            car.modelName === 'car_firetruck' || car.modelName === 'car_suv_yellow'
+              ? 1.08
+              : car.modelName === 'car_red'
+                ? 0.9
+                : 1.0;
+          const sx = baseW * (0.92 + h1 * 0.16);
+          const sz = baseL * (0.82 + h2 * 0.34);
+
+          this.scratchBeam.position.set(
+            pos.x + Math.sin(pos.yaw) * vis.frontZ,
+            TOWN.ROAD_TOP + 0.045,
+            pos.z + Math.cos(pos.yaw) * vis.frontZ
           );
+          this.scratchBeam.rotation.set(0, pos.yaw, 0);
+          this.scratchBeam.scale.set(sx, 1, sz);
+          this.scratchBeam.updateMatrixWorld();
+          this.beamInst.setMatrixAt(beamCursor, this.scratchBeam.matrixWorld);
+
+          this.scratchBeamColor
+            .setHex(HEADLIGHT_TINTS[car.id % HEADLIGHT_TINTS.length])
+            .multiplyScalar(0.84 + h1 * 0.24);
+          this.beamInst.setColorAt(beamCursor, this.scratchBeamColor);
         }
-        lampCursor += 2;
+        beamCursor++;
       }
 
       if (this.shadowProxyInst) {
-        this.scratchLamp.position.set(0, 0.68 - vis.yOffset, 0);
-        this.scratchLamp.updateMatrixWorld();
-        this.shadowProxyInst.setMatrixAt(shadowCursor, this.scratchLamp.matrixWorld);
+        this.scratchProxy.position.set(0, 0.68 - vis.yOffset, 0);
+        this.scratchProxy.updateMatrixWorld();
+        this.shadowProxyInst.setMatrixAt(shadowCursor, this.scratchProxy.matrixWorld);
         shadowCursor++;
       }
     }
 
-    for (const instMesh of this.carInstMeshes) {
-      instMesh.count = this.modelCursors.get(instMesh) ?? 0;
-      instMesh.instanceMatrix.needsUpdate = true;
+    for (const entry of this.carInstEntries) {
+      entry.instMesh.count = this.modelCursors.get(entry.instMesh) ?? 0;
+      entry.instMesh.instanceMatrix.needsUpdate = true;
+      entry.lightAttr.needsUpdate = true;
     }
-    if (this.headInst) {
-      this.headInst.count = lampCursor;
-      this.headInst.instanceMatrix.needsUpdate = true;
-    }
-    if (this.tailInst) {
-      this.tailInst.count = lampCursor;
-      this.tailInst.instanceMatrix.needsUpdate = true;
-      if (this.tailInst.instanceColor) {
-        this.tailInst.instanceColor.needsUpdate = true;
+    if (this.beamInst) {
+      this.beamInst.count = beamCursor;
+      this.beamInst.instanceMatrix.needsUpdate = true;
+      if (this.beamInst.instanceColor) {
+        this.beamInst.instanceColor.needsUpdate = true;
       }
     }
     if (this.shadowProxyInst) {

@@ -315,6 +315,9 @@ export class TownCrowdSim implements TownInteractionTarget {
       if (e.kind === 'crosswalk' && traffic.getSignal(!e.crossesEW) !== 'green') {
         moveSpd = Math.max(moveSpd, 2.6);
       }
+      if (e.kind === 'crosswalk' && traffic.hasActiveSirenNear(ped.x, ped.z, 26)) {
+        moveSpd = Math.max(moveSpd, 3.2);
+      }
 
       // Check stop-to-watch
       if (ped.stopAt >= 0 && ped.fleeLeft <= 0 && rem <= ped.stopAt) {
