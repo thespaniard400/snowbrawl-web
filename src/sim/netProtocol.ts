@@ -64,6 +64,14 @@ export interface NetFighterSnap {
   tc: number; // throwCount
   pc: number; // packStartCounter
   lw: 0 | 1; // lastThrowWasWoundUp
+  ar?: number; // encoded index into FIGHTER_ARCHETYPES (0=kid, 1=snowman, 2=frosty, ...)
+  tv?: number; // textureVariant swap index
+  hm?: number; // hitsToKnockout
+  ye?: 0 | 1; // yeti eating
+  yet?: number; // yetiEatTimer
+  eb?: 0 | 1; // eatenByYeti
+  eo?: 0 | 1; // eatenOut
+  es?: number; // eatenShrink
 }
 
 export interface NetBallSnap {

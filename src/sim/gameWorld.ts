@@ -1,16 +1,23 @@
 import { BotBrain } from './botBrain';
-import { createIdleInput, FighterInput, FighterSim, SimEvent, StepCallbacks, ThrowLaunchData } from './fighter';
+import { createIdleInput, FighterInput, FighterSim, SimEvent, StepCallbacks, stepYetiPredation, ThrowLaunchData } from './fighter';
 import { MenuLobberController } from './menuLobber';
 import { BoulderSim, SnowballSim } from './projectiles';
 import { SnowFieldSim } from './snowField';
 import { SnowMenuSim, SnowMenuWordId } from './snowMenu';
+import { resolveStoryStage, STORY_STAGES, StoryStageDef } from './storyStages';
 import { TutorialSim } from './tutorialSim';
 
 export type GameMode = 'menu' | 'story' | 'versus' | 'practice' | 'tutorial';
 export type MatchPhase = 'menu' | 'playing' | 'round_over' | 'match_over';
 
 export interface TownInteractionTarget {
-  handleHits(snowballs: SnowballSim[], boulders: BoulderSim[], field: SnowFieldSim, emit: (ev: SimEvent) => void): void;
+  handleHits(
+    snowballs: SnowballSim[],
+    boulders: BoulderSim[],
+    field: SnowFieldSim,
+    emit: (ev: SimEvent) => void,
+    fighters?: readonly FighterSim[]
+  ): void;
 }
 
 /**
@@ -32,8 +39,9 @@ export class GameWorld {
   matchPhase: MatchPhase = 'menu';
   coopMode = false;
 
-  // Best-of-3 round tracking
+  // Best-of-3 round tracking & Story stage tracking
   round = 1;
+  storyStageIndex = 0;
   readonly maxRounds = 3;
   readonly teamWins: [number, number] = [0, 0];
   lastRoundWinner: -1 | 0 | 1 = -1;
@@ -58,9 +66,14 @@ export class GameWorld {
     this.startMode(initialMode);
   }
 
+  get activeStoryStage(): StoryStageDef {
+    return STORY_STAGES[this.storyStageIndex] ?? STORY_STAGES[0];
+  }
+
   get desiredTodClock(): number {
     if (this.mode === 'menu' || this.mode === 'practice' || this.mode === 'tutorial') return 0;
-    const tStart = (Math.max(1, this.round) - 1) % 3;
+    const tStart =
+      this.mode === 'story' ? this.activeStoryStage.startTod % 3 : (Math.max(1, this.round) - 1) % 3;
     if (this.matchPhase === 'playing') {
       const progress = Math.min(1, Math.max(0, this.roundElapsed / this.roundTimeLimit));
       return (tStart + progress) % 3;
@@ -82,7 +95,7 @@ export class GameWorld {
   countStanding(team: number): number {
     let n = 0;
     for (const f of this.fighters) {
-      if (f.team === team && !f.knockedOut) n++;
+      if (f.team === team && !f.isOutOfRound()) n++;
     }
     return n;
   }
@@ -135,7 +148,17 @@ export class GameWorld {
     this.field.applyBrush(6.7, 3.8, 1.15, 0.56);
   }
 
-  startMode(mode: GameMode, resetSnowField = true): void {
+  startStoryStage(stageOrId: number | string, resetSnowField = true): StoryStageDef {
+    const resolved = resolveStoryStage(stageOrId);
+    const idx = resolved
+      ? resolved.index
+      : Math.max(0, Math.min(STORY_STAGES.length - 1, Math.trunc(Number(stageOrId) || 0)));
+    this.storyStageIndex = idx;
+    this.startMode('story', resetSnowField, true);
+    return this.activeStoryStage;
+  }
+
+  startMode(mode: GameMode, resetSnowField = true, keepStoryStage = false): void {
     this.mode = mode;
     if (resetSnowField) {
       this.field.resetField();
@@ -147,14 +170,21 @@ export class GameWorld {
     this.bots.clear();
     this.menuLobbers.clear();
 
-    this.round = 1;
+    if (mode === 'story') {
+      if (!keepStoryStage) this.storyStageIndex = 0;
+      this.round = this.activeStoryStage.stageNumber;
+      this.roundEndTod = this.activeStoryStage.startTod;
+    } else {
+      this.storyStageIndex = 0;
+      this.round = 1;
+      this.roundEndTod = 0;
+    }
     this.teamWins[0] = 0;
     this.teamWins[1] = 0;
     this.lastRoundWinner = -1;
     this.roundTimeLeft = this.roundTimeLimit;
     this.roundElapsed = 0;
     this.phaseElapsed = 0;
-    this.roundEndTod = 0;
 
     if (mode === 'menu') {
       this.matchPhase = 'menu';
@@ -215,8 +245,14 @@ export class GameWorld {
       return;
     }
 
-    // Story (3v3 Co-op vs Bots) or Versus (3v3 Red vs Blue)
+    // Story (3v3 Co-op vs Story Stage Roster) or Versus (3v3 Red vs Blue)
     this.matchPhase = 'playing';
+    this.spawnMatchRoster(mode);
+  }
+
+  private spawnMatchRoster(mode: 'story' | 'versus'): void {
+    this.fighters.length = 0;
+    this.bots.clear();
     const redZ = [0, -4.0, 4.0];
     const blueZ = [0, -4.0, 4.0];
 
@@ -235,19 +271,24 @@ export class GameWorld {
     this.bots.set(r3.id, new BotBrain(r3.id, 2));
 
     // Blue team (screen-left +X facing West -X -> yaw -PI/2)
-    if (mode === 'versus' && this.coopMode) {
-      this.fighters.push(new FighterSim('p2', 1, true, 6.8, blueZ[0], -Math.PI * 0.5));
-    } else {
-      const b1 = new FighterSim('p2', 1, false, 6.8, blueZ[0], -Math.PI * 0.5);
-      this.fighters.push(b1);
-      this.bots.set(b1.id, new BotBrain(b1.id, 3));
+    const stageEnemies = mode === 'story' ? this.activeStoryStage.enemies : null;
+    const enemyCount = stageEnemies ? stageEnemies.length : 3;
+    const blueIds = ['p2', 'b2', 'b3'] as const;
+    for (let i = 0; i < enemyCount && i < blueIds.length; i++) {
+      const slotId = blueIds[i];
+      const spec = stageEnemies?.[i];
+      const baseZ = enemyCount === 1 ? 0 : blueZ[i];
+      const zPos = baseZ + (spec?.zOffset ?? 0);
+      const xPos = enemyCount === 1 ? 7.0 : 6.8;
+      if (i === 0 && mode === 'versus' && this.coopMode) {
+        this.fighters.push(new FighterSim(slotId, 1, true, xPos, zPos, -Math.PI * 0.5));
+      } else {
+        const enemy = new FighterSim(slotId, 1, false, xPos, zPos, -Math.PI * 0.5);
+        if (spec) enemy.setArchetype(spec.archetype, spec.variant ?? 0);
+        this.fighters.push(enemy);
+        this.bots.set(enemy.id, new BotBrain(enemy.id, 3 + i));
+      }
     }
-    const b2 = new FighterSim('b2', 1, false, 6.8, blueZ[1], -Math.PI * 0.5);
-    this.fighters.push(b2);
-    this.bots.set(b2.id, new BotBrain(b2.id, 4));
-    const b3 = new FighterSim('b3', 1, false, 6.8, blueZ[2], -Math.PI * 0.5);
-    this.fighters.push(b3);
-    this.bots.set(b3.id, new BotBrain(b3.id, 5));
 
     for (const f of this.fighters) {
       f.y = this.field.sampleHeightBilinear(f.x, f.z);
@@ -266,22 +307,34 @@ export class GameWorld {
 
   startNextRound(): void {
     if (this.matchPhase !== 'round_over') return;
-    this.round++;
+    if (this.mode === 'story') {
+      if (this.lastRoundWinner === 0 && this.storyStageIndex + 1 < STORY_STAGES.length) {
+        this.storyStageIndex++;
+        this.field.resetField();
+        this.spawnMatchRoster('story');
+      } else {
+        this.startStoryStage(this.activeStoryStage.id, true);
+        return;
+      }
+      this.round = this.activeStoryStage.stageNumber;
+      this.roundEndTod = this.activeStoryStage.startTod;
+    } else {
+      this.round++;
+      this.roundEndTod = (Math.max(1, this.round) - 1) % 3;
+      for (const f of this.fighters) {
+        f.revive(this.field); // spawns on top of persistent snow field
+      }
+      for (const bot of this.bots.values()) {
+        bot.resetForRound();
+      }
+    }
     this.matchPhase = 'playing';
     this.roundTimeLeft = this.roundTimeLimit;
     this.roundElapsed = 0;
     this.phaseElapsed = 0;
-    this.roundEndTod = (Math.max(1, this.round) - 1) % 3;
     this.lastRoundWinner = -1;
     this.snowballs.length = 0;
     this.boulders.length = 0;
-
-    for (const f of this.fighters) {
-      f.revive(this.field); // spawns on top of persistent snow field
-    }
-    for (const bot of this.bots.values()) {
-      bot.resetForRound();
-    }
   }
 
   reviveAll(): void {
@@ -293,8 +346,10 @@ export class GameWorld {
   }
 
   resetAll(): void {
-    if (this.mode === 'story' || this.mode === 'versus') {
-      this.startMode(this.mode, true);
+    if (this.mode === 'story') {
+      this.startStoryStage(this.activeStoryStage.id, true);
+    } else if (this.mode === 'versus') {
+      this.startMode('versus', true);
     } else if (this.mode === 'tutorial') {
       this.tutorial.restartCurrentStage(this.field, this.fighters, this.snowballs, this.boulders);
     } else {
@@ -305,7 +360,8 @@ export class GameWorld {
   }
 
   private endRound(winner: -1 | 0 | 1): void {
-    const tStart = (Math.max(1, this.round) - 1) % 3;
+    const tStart =
+      this.mode === 'story' ? this.activeStoryStage.startTod % 3 : (Math.max(1, this.round) - 1) % 3;
     this.roundEndTod = tStart + Math.min(1, Math.max(0, this.roundElapsed / this.roundTimeLimit));
     this.lastRoundWinner = winner;
     if (winner === 0 || winner === 1) {
@@ -319,6 +375,11 @@ export class GameWorld {
       }
     }
     this.phaseElapsed = 0;
+    if (this.mode === 'story') {
+      const wonFinalStage = winner === 0 && this.storyStageIndex + 1 >= STORY_STAGES.length;
+      this.matchPhase = wonFinalStage ? 'match_over' : 'round_over';
+      return;
+    }
     const seriesDecided = this.teamWins[0] >= 2 || this.teamWins[1] >= 2 || this.round >= this.maxRounds;
     this.matchPhase = seriesDecided ? 'match_over' : 'round_over';
   }
@@ -377,6 +438,10 @@ export class GameWorld {
       }
     }
 
+    if (this.matchPhase === 'playing') {
+      stepYetiPredation(clampedDt, this.fighters, this.field, emit);
+    }
+
     // Step projectiles & check fighters
     for (const ball of this.snowballs) {
       ball.step(clampedDt, this.field, this.fighters, emit);
@@ -387,7 +452,7 @@ export class GameWorld {
 
     // Check living town interactions (cars & pedestrians)
     for (const t of townTargets) {
-      t.handleHits(this.snowballs, this.boulders, this.field, emit);
+      t.handleHits(this.snowballs, this.boulders, this.field, emit, this.fighters);
     }
 
     if (this.mode === 'tutorial') {

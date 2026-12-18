@@ -176,6 +176,59 @@ export class SnowDecalOverlay {
     this.dirty = true;
   }
 
+  /**
+   * Stamp a continuous snow-slide trail segment between (prevX, prevZ) and (wx, wz)
+   * with cool-blue recessed trough and subtle compacted snow ridges.
+   */
+  stampSlideTrail(prevX: number, prevZ: number, wx: number, wz: number, worldRadius: number): void {
+    const u0 = (prevX + this.halfExtent) / (2 * this.halfExtent);
+    const v0 = (prevZ + this.halfExtent) / (2 * this.halfExtent);
+    const u1 = (wx + this.halfExtent) / (2 * this.halfExtent);
+    const v1 = (wz + this.halfExtent) / (2 * this.halfExtent);
+    if ((u0 < 0 || u0 > 1 || v0 < 0 || v0 > 1) && (u1 < 0 || u1 > 1 || v1 < 0 || v1 > 1)) return;
+
+    const px0 = u0 * this.size;
+    const py0 = v0 * this.size;
+    const px1 = u1 * this.size;
+    const py1 = v1 * this.size;
+    const pxPerM = this.size / (2 * this.halfExtent);
+    const radiusPx = Math.max(2.5, worldRadius * pxPerM);
+
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    // Paint opaque snow-integrated colors so overlapping segments never band/accumulate alpha
+    ctx.globalAlpha = 1.0;
+
+    // Outer compacted snow edge
+    ctx.strokeStyle = '#cad8ee';
+    ctx.lineWidth = radiusPx * 1.95;
+    ctx.beginPath();
+    ctx.moveTo(px0, py0);
+    ctx.lineTo(px1, py1);
+    ctx.stroke();
+
+    // Main cool-blue slide trough
+    ctx.strokeStyle = '#a7bce0';
+    ctx.lineWidth = radiusPx * 1.42;
+    ctx.beginPath();
+    ctx.moveTo(px0, py0);
+    ctx.lineTo(px1, py1);
+    ctx.stroke();
+
+    // Inner center glide rut
+    ctx.strokeStyle = '#8fa7d2';
+    ctx.lineWidth = radiusPx * 0.66;
+    ctx.beginPath();
+    ctx.moveTo(px0, py0);
+    ctx.lineTo(px1, py1);
+    ctx.stroke();
+
+    ctx.restore();
+    this.dirty = true;
+  }
+
   /** Stamp an image (e.g., snow menu text WebP) centered at world (wx, wz). */
   stampImage(img: HTMLImageElement, wx: number, wz: number, worldWidth: number, worldHeight: number, alpha = 0.85): void {
     const u = (wx + this.halfExtent) / (2 * this.halfExtent);

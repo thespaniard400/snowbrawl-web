@@ -341,6 +341,8 @@ export class KidRig {
 
   sync(fighter: FighterSim, dt: number, boulderVisuals: ReadonlyMap<number, BoulderVisualTransform>): void {
     this.setTeam(fighter.team);
+    this.root.visible = !fighter.arrestedOut && !fighter.eatenOut;
+    if (fighter.arrestedOut || fighter.eatenOut) return;
     // 1) Hit flash tinting
     if (fighter.hitFlashLeft > 0) {
       const a = 0.45 * (fighter.hitFlashLeft / 0.15);
@@ -349,7 +351,9 @@ export class KidRig {
       this.teamColorUniform.value.copy(this.baseTeamColor);
     }
 
-    this.groundRing.visible = fighter.isHuman && !fighter.knockedOut;
+    this.groundRing.visible =
+      fighter.isHuman && !fighter.knockedOut && fighter.arrestedByCopId === null && fighter.eatenByYetiId === null;
+    this.yawPivot.scale.setScalar(1.0);
 
     // 2) Swallowed by a boulder (overrides world placement & pose)
     const bv = fighter.capturedByBoulderId !== null ? boulderVisuals.get(fighter.capturedByBoulderId) : undefined;
@@ -381,6 +385,20 @@ export class KidRig {
     // Normal placement at feet
     this.root.position.set(fighter.x, fighter.y, fighter.z);
     this.root.rotation.set(0, 0, 0);
+
+    // 2b) Grabbed by a cop or picked up to be eaten by Yeti
+    if (fighter.arrestedByCopId !== null || fighter.eatenByYetiId !== null) {
+      this.yawPivot.position.set(0, 0, 0);
+      this.yawPivot.rotation.set(0, fighter.yaw, 0);
+      if (fighter.eatenByYetiId !== null) {
+        this.yawPivot.scale.setScalar(Math.max(0.18, 1.0 - 0.78 * fighter.eatenShrink));
+      }
+      this.rollBallPivot.visible = false;
+      this.ammoGroup.visible = false;
+      this.holdClip('Flail', true, 1.45);
+      this.mixer.update(dt);
+      return;
+    }
 
     // 3) Throw trigger
     if (fighter.throwCount !== this.seenThrowCount) {

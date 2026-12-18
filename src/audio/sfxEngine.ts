@@ -711,6 +711,197 @@ export class SfxEngine {
     }
   }
 
+  /** Crisply resonant wooden bowling-pin strike burst when a caroler trio explodes! */
+  playBowlingStrike(wx: number, wy: number, wz: number, camera: THREE.Camera): void {
+    if (this.muted || !this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    this.toSound.set(wx, wy, wz).sub(camera.position);
+    const dist = this.toSound.length();
+    const atten = Math.max(0.2, 1 - Math.max(0, dist - 14) / 60);
+    const panner = ctx.createStereoPanner();
+    if (dist > 1e-3) {
+      this.camRight.setFromMatrixColumn(camera.matrixWorld, 0).normalize();
+      panner.pan.value = Math.max(-0.85, Math.min(0.85, this.camRight.dot(this.toSound.divideScalar(dist))));
+    }
+    panner.connect(this.masterGain);
+    if (this.reverbSendGain) panner.connect(this.reverbSendGain);
+
+    const knocks = [0, 0.032, 0.068, 0.11, 0.155, 0.21, 0.28];
+    const freqs = [920, 1280, 1060, 1480, 840, 1180, 760];
+    for (let i = 0; i < knocks.length; i++) {
+      const t0 = now + knocks[i];
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freqs[i], t0);
+      osc.frequency.exponentialRampToValueAtTime(freqs[i] * 0.52, t0 + 0.075);
+      const gain = ctx.createGain();
+      const amp = (i === 0 ? 0.34 : 0.22 - i * 0.018) * atten;
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(amp, t0 + 0.004);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.095);
+      osc.connect(gain);
+      gain.connect(panner);
+      osc.start(t0);
+      osc.stop(t0 + 0.11);
+    }
+  }
+
+  /** Pea-whistle trill for patrolling cop warnings & stage arrest pursuit. */
+  playCopWhistle(wx: number, wy: number, wz: number, camera: THREE.Camera, urgent: boolean): void {
+    if (this.muted || !this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    this.toSound.set(wx, wy, wz).sub(camera.position);
+    const dist = this.toSound.length();
+    const atten = Math.max(0.22, 1 - Math.max(0, dist - 14) / 60);
+    const panner = ctx.createStereoPanner();
+    if (dist > 1e-3) {
+      this.camRight.setFromMatrixColumn(camera.matrixWorld, 0).normalize();
+      panner.pan.value = Math.max(-0.85, Math.min(0.85, this.camRight.dot(this.toSound.divideScalar(dist))));
+    }
+    panner.connect(this.masterGain);
+    if (this.reverbSendGain) panner.connect(this.reverbSendGain);
+
+    const blasts = urgent ? [0, 0.24] : [0];
+    for (const offset of blasts) {
+      const t0 = now + offset;
+      const dur = urgent ? 0.19 : 0.28;
+      const carrier = ctx.createOscillator();
+      carrier.type = 'sine';
+      carrier.frequency.setValueAtTime(urgent ? 3150 : 2750, t0);
+
+      const lfo = ctx.createOscillator();
+      lfo.type = 'sine';
+      lfo.frequency.setValueAtTime(34, t0);
+      const lfoGain = ctx.createGain();
+      lfoGain.gain.setValueAtTime(140, t0);
+      lfo.connect(lfoGain);
+      lfoGain.connect(carrier.frequency);
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(0.16 * atten, t0 + 0.015);
+      gain.gain.setValueAtTime(0.15 * atten, t0 + dur - 0.04);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+      carrier.connect(gain);
+      gain.connect(panner);
+      carrier.start(t0);
+      lfo.start(t0);
+      carrier.stop(t0 + dur + 0.02);
+      lfo.stop(t0 + dur + 0.02);
+    }
+  }
+
+  /** Soft warm 3-note choral bell chord when a caroler trio stops to sing. */
+  playCarolChime(wx: number, wy: number, wz: number, camera: THREE.Camera): void {
+    if (this.muted || !this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    this.toSound.set(wx, wy, wz).sub(camera.position);
+    const dist = this.toSound.length();
+    const atten = Math.max(0.12, 1 - Math.max(0, dist - 14) / 55);
+    const notes = [523.25, 659.25, 783.99];
+    for (let i = 0; i < notes.length; i++) {
+      const t0 = now + i * 0.09;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(notes[i], t0);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(0.055 * atten, t0 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.55);
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      if (this.reverbSendGain) gain.connect(this.reverbSendGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.58);
+    }
+  }
+
+  /** Deep Yeti monster growl on grab. */
+  playYetiRoar(wx: number, wy: number, wz: number, camera: THREE.Camera): void {
+    if (this.muted || !this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    this.toSound.set(wx, wy, wz).sub(camera.position);
+    const dist = this.toSound.length();
+    const atten = Math.max(0.25, 1 - Math.max(0, dist - 14) / 60);
+    const osc = ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(145, now);
+    osc.frequency.exponentialRampToValueAtTime(68, now + 0.48);
+    const lpf = ctx.createBiquadFilter();
+    lpf.type = 'lowpass';
+    lpf.frequency.setValueAtTime(520, now);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.26 * atten, now + 0.04);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.52);
+    osc.connect(lpf);
+    lpf.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.54);
+  }
+
+  /** Heavy monster jaw crunch on chomp/gulp. */
+  playYetiChomp(wx: number, wy: number, wz: number, camera: THREE.Camera): void {
+    if (this.muted || !this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    this.toSound.set(wx, wy, wz).sub(camera.position);
+    const dist = this.toSound.length();
+    const atten = Math.max(0.25, 1 - Math.max(0, dist - 14) / 60);
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(220, now);
+    osc.frequency.exponentialRampToValueAtTime(54, now + 0.14);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.28 * atten, now + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.18);
+  }
+
+  /** Heavy thud + dazed chime when a boulder slams & stuns the Yeti. */
+  playYetiStun(wx: number, wy: number, wz: number, camera: THREE.Camera): void {
+    if (this.muted || !this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    this.toSound.set(wx, wy, wz).sub(camera.position);
+    const dist = this.toSound.length();
+    const atten = Math.max(0.25, 1 - Math.max(0, dist - 14) / 60);
+    const thud = ctx.createOscillator();
+    thud.type = 'sine';
+    thud.frequency.setValueAtTime(115, now);
+    thud.frequency.exponentialRampToValueAtTime(38, now + 0.28);
+    const thudGain = ctx.createGain();
+    thudGain.gain.setValueAtTime(0.36 * atten, now);
+    thudGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.3);
+    thud.connect(thudGain);
+    thudGain.connect(this.masterGain);
+    thud.start(now);
+    thud.stop(now + 0.32);
+
+    const ring = ctx.createOscillator();
+    ring.type = 'sine';
+    ring.frequency.setValueAtTime(880, now + 0.06);
+    ring.frequency.setValueAtTime(1174, now + 0.16);
+    const rGain = ctx.createGain();
+    rGain.gain.setValueAtTime(0.0001, now + 0.06);
+    rGain.gain.linearRampToValueAtTime(0.09 * atten, now + 0.08);
+    rGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.42);
+    ring.connect(rGain);
+    rGain.connect(this.masterGain);
+    ring.start(now + 0.06);
+    ring.stop(now + 0.45);
+  }
+
   playAt(
     key: SfxKey,
     wx: number,

@@ -59,7 +59,17 @@ export class SnowballSim {
       // 1) Hit living fighter
       for (const f of fighters) {
         const isMenuLobber = f.id.startsWith('menu_');
-        if (f.id === this.ownerId || f.knockedOut || (!isMenuLobber && f.team === this.team)) continue;
+        if (
+          f.id === this.ownerId ||
+          f.knockedOut ||
+          f.arrestedByCopId !== null ||
+          f.arrestedOut ||
+          f.eatenByYetiId !== null ||
+          f.eatenOut ||
+          (!isMenuLobber && f.team === this.team)
+        ) {
+          continue;
+        }
         if (Math.hypot(this.x - f.x, this.z - f.z) <= this.radius + f.capsuleRadius && this.y >= f.y - 0.1 && this.y <= f.y + f.capsuleHeight) {
           f.takeHit(this.vx, this.vz, this.x, this.y, this.z, emit);
           this.alive = false;
@@ -264,12 +274,30 @@ export class BoulderSim {
     // 3) Hit enemy fighters & optionally swallow them (allow rolling either menu lobber on start menu)
     for (const f of fighters) {
       const isMenuLobber = f.id.startsWith('menu_');
-      if (f.id === this.ownerId || f.knockedOut || (!isMenuLobber && f.team === this.team) || this.alreadyHit.has(f.id)) {
+      if (
+        f.id === this.ownerId ||
+        f.knockedOut ||
+        f.arrestedByCopId !== null ||
+        f.arrestedOut ||
+        f.eatenByYetiId !== null ||
+        f.eatenOut ||
+        (!isMenuLobber && f.team === this.team) ||
+        this.alreadyHit.has(f.id)
+      ) {
         continue;
       }
       const distXZ = Math.hypot(f.x - this.x, f.z - this.z);
       if (distXZ < this.radius + f.capsuleRadius && Math.abs(f.y + 0.88 - this.y) < this.radius + 0.88) {
         this.alreadyHit.add(f.id);
+        if (f.archetype === 'yeti') {
+          // Boulders shove & stun the Yeti (rescuing any kid he's eating) and burst, never rolling him up!
+          const pushSpeed = this.isFullBoulder ? 13.5 : 9.5;
+          const stunSec = this.isFullBoulder ? 2.4 : 1.7;
+          const damage = this.radius >= this.knockoutRadius ? 2 : 1;
+          f.applyBoulderPushStun(this.dirX, this.dirZ, pushSpeed, stunSec, damage, field, emit);
+          this.burstAgainst(this.x, this.z, field, fighters, emit);
+          return;
+        }
         if (this.radius >= this.knockoutRadius) {
           f.knockOut(this.dirX, this.dirZ, field, emit);
           if (this.radius >= this.captureMinRadius) {

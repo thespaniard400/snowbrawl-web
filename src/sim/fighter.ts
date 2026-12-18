@@ -3,6 +3,39 @@ import { ARENA_HARD_EDGE, clampToArena, hitsTownObstacle } from './townObstacles
 
 export const HEATER_CHARGE = -1;
 
+export type FighterArchetype =
+  | 'kid'
+  | 'snowman'
+  | 'frosty'
+  | 'santa'
+  | 'elf_green'
+  | 'elf_red'
+  | 'caroler_man'
+  | 'caroler_woman'
+  | 'yeti';
+
+export const FIGHTER_ARCHETYPES: readonly FighterArchetype[] = [
+  'kid',
+  'snowman',
+  'frosty',
+  'santa',
+  'elf_green',
+  'elf_red',
+  'caroler_man',
+  'caroler_woman',
+  'yeti',
+];
+
+export function encodeArchetype(arch: FighterArchetype): number {
+  const idx = FIGHTER_ARCHETYPES.indexOf(arch);
+  return idx >= 0 ? idx : 0;
+}
+
+export function decodeArchetype(code: number | undefined): FighterArchetype {
+  if (code === undefined) return 'kid';
+  return FIGHTER_ARCHETYPES[code] ?? 'kid';
+}
+
 export interface FighterInput {
   moveX: number; // world XZ move intent (-1..1)
   moveZ: number;
@@ -32,6 +65,16 @@ export type SimEvent =
       isLeft: boolean;
       isLocalHuman: boolean;
     }
+  | {
+      type: 'snow_slide';
+      fighterId: string;
+      prevX: number;
+      prevZ: number;
+      x: number;
+      y: number;
+      z: number;
+      radius: number;
+    }
   | { type: 'hit_kid'; fighterId: string; x: number; y: number; z: number; dirX: number; dirZ: number }
   | { type: 'hit_snow'; x: number; y: number; z: number; dirX: number; dirZ: number }
   | {
@@ -48,7 +91,8 @@ export type SimEvent =
     }
   | { type: 'car_hit' | 'car_horn' | 'car_skid' | 'car_crash' | 'car_pass'; x: number; y: number; z: number }
   | { type: 'tutorial_step'; x: number; z: number }
-  | { type: 'tutorial_clear'; stage: number; isFinal: boolean };
+  | { type: 'tutorial_clear'; stage: number; isFinal: boolean }
+  | { type: 'bowling_strike' | 'cop_warn' | 'cop_chase' | 'carol_chime' | 'yeti_grab' | 'yeti_chomp' | 'yeti_stun'; x: number; y: number; z: number };
 
 export function createIdleInput(aimYaw = 0): FighterInput {
   return {
@@ -120,6 +164,8 @@ export class FighterSim {
   readonly id: string;
   team: number;
   isHuman: boolean;
+  archetype: FighterArchetype = 'kid';
+  textureVariant = 0;
 
   // Transform & kinematics (y = feet height)
   x = 0;
@@ -132,12 +178,12 @@ export class FighterSim {
   aimYaw = 0;
   grounded = true;
 
-  // Constants (cm -> m)
-  readonly walkSpeed = 4.0;
-  readonly jumpVelocity = 5.0;
+  // Constants (cm -> m; mutable per archetype)
+  walkSpeed = 4.0;
+  jumpVelocity = 5.0;
   readonly gravity = 9.8;
-  readonly capsuleRadius = 0.34;
-  readonly capsuleHeight = 1.75;
+  capsuleRadius = 0.34;
+  capsuleHeight = 1.75;
   readonly maxStepHeight = 0.4;
 
   // Throw tuning
@@ -211,6 +257,13 @@ export class FighterSim {
 
   capturedByBoulderId: number | null = null;
   captureSlot = 0;
+  arrestedByCopId: number | null = null;
+  arrestedOut = false;
+  yetiEatingTargetId: string | null = null;
+  yetiEatTimer = 0;
+  eatenByYetiId: string | null = null;
+  eatenOut = false;
+  eatenShrink = 0;
 
   // Throw state
   isChargingThrow = false;
@@ -248,9 +301,13 @@ export class FighterSim {
   private prevRollHeld = false;
   private prevJumpPressed = false;
 
-  // Footstep trail tracking
+  // Footstep / snow-slide trail tracking
   private stepDist = 0;
   private nextFootLeft = false;
+  private hasSlideAnchor = false;
+  private lastSlideX = 0;
+  private lastSlideZ = 0;
+  private slideCarveAccum = 0;
 
   readonly spawnX: number;
   readonly spawnZ: number;
@@ -267,6 +324,58 @@ export class FighterSim {
     this.spawnX = x;
     this.spawnZ = z;
     this.spawnYaw = yaw;
+  }
+
+  isOutOfRound(): boolean {
+    return this.knockedOut || this.arrestedOut || this.eatenOut;
+  }
+
+  setArchetype(arch: FighterArchetype, variant = 0): void {
+    this.archetype = arch;
+    this.textureVariant = variant;
+    if (arch === 'frosty') {
+      this.hitsToKnockout = 6;
+      this.capsuleRadius = 0.62;
+      this.capsuleHeight = 2.50;
+      this.walkSpeed = 3.25;
+      this.jumpVelocity = 4.9;
+    } else if (arch === 'snowman') {
+      this.hitsToKnockout = 3;
+      this.capsuleRadius = 0.46;
+      this.capsuleHeight = 1.70;
+      this.walkSpeed = 3.55;
+      this.jumpVelocity = 4.7;
+    } else if (arch === 'santa') {
+      this.hitsToKnockout = 6;
+      this.capsuleRadius = 0.58;
+      this.capsuleHeight = 2.60;
+      this.walkSpeed = 3.5;
+      this.jumpVelocity = 4.8;
+    } else if (arch === 'elf_green' || arch === 'elf_red') {
+      this.hitsToKnockout = 2;
+      this.capsuleRadius = 0.33;
+      this.capsuleHeight = 1.55;
+      this.walkSpeed = 4.65;
+      this.jumpVelocity = 5.3;
+    } else if (arch === 'caroler_man' || arch === 'caroler_woman') {
+      this.hitsToKnockout = 3;
+      this.capsuleRadius = 0.45;
+      this.capsuleHeight = arch === 'caroler_man' ? 2.42 : 2.29;
+      this.walkSpeed = 3.7;
+      this.jumpVelocity = 4.9;
+    } else if (arch === 'yeti') {
+      this.hitsToKnockout = 10;
+      this.capsuleRadius = 0.78;
+      this.capsuleHeight = 3.38;
+      this.walkSpeed = 4.35;
+      this.jumpVelocity = 5.6;
+    } else {
+      this.hitsToKnockout = 3;
+      this.capsuleRadius = 0.34;
+      this.capsuleHeight = 1.75;
+      this.walkSpeed = 4.0;
+      this.jumpVelocity = 5.0;
+    }
   }
 
   get horizontalSpeed(): number {
@@ -366,17 +475,18 @@ export class FighterSim {
     const len = Math.hypot(dirX, dirZ) || 1;
     const nx = dirX / len;
     const nz = dirZ / len;
+    const isSnowman = this.archetype === 'snowman' || this.archetype === 'frosty';
     emit({
       type: 'burst',
       x: hitX,
       y: hitY,
       z: hitZ,
-      radius: 0.14,
+      radius: isSnowman ? 0.34 : 0.14,
       awayX: -nx,
       awayZ: -nz,
-      chunks: 8,
-      speedScale: 0.45,
-      life: 0.45,
+      chunks: isSnowman ? 14 : 8,
+      speedScale: isSnowman ? 0.55 : 0.45,
+      life: 0.48,
     });
     emit({
       type: 'hit_kid',
@@ -395,6 +505,65 @@ export class FighterSim {
     this.hitsTaken++;
     if (this.hitsTaken >= this.hitsToKnockout) {
       this.knockOut(nx, nz, null);
+      if (isSnowman) {
+        emit({
+          type: 'burst',
+          x: this.x,
+          y: this.y + 0.7,
+          z: this.z,
+          radius: 0.55,
+          awayX: nx,
+          awayZ: nz,
+          chunks: 24,
+          speedScale: 0.65,
+          life: 0.65,
+        });
+      }
+    }
+  }
+
+  /** Pushes and stuns a Yeti without capturing/rolling him up in a boulder. */
+  applyBoulderPushStun(
+    dirX: number,
+    dirZ: number,
+    pushSpeed: number,
+    stunSec: number,
+    damage: number,
+    field: SnowFieldSim,
+    emit: (ev: SimEvent) => void
+  ): void {
+    if (this.knockedOut || this.eatenOut) return;
+    const len = Math.hypot(dirX, dirZ) || 1;
+    const nx = dirX / len;
+    const nz = dirZ / len;
+    this.cancelPacking();
+    this.setBuilding(false);
+    this.stopRolling(null, false);
+    this.isChargingThrow = false;
+    this.chargeElapsed = 0;
+    this.throwAnimTimer = 0;
+    this.vx = nx * pushSpeed;
+    this.vz = nz * pushSpeed;
+    this.vy = 2.6;
+    this.grounded = false;
+    this.stunLeft = Math.max(this.stunLeft, stunSec);
+    this.hitFlashLeft = 0.15;
+    emit({ type: 'yeti_stun', x: this.x, y: this.y + 1.4, z: this.z });
+    emit({
+      type: 'burst',
+      x: this.x,
+      y: this.y + 1.1,
+      z: this.z,
+      radius: 0.52,
+      awayX: nx,
+      awayZ: nz,
+      chunks: 22,
+      speedScale: 0.75,
+      life: 0.6,
+    });
+    this.hitsTaken += damage;
+    if (!this.warmupMode && this.hitsTaken >= this.hitsToKnockout) {
+      this.knockOut(nx, nz, field, emit);
     }
   }
 
@@ -447,6 +616,13 @@ export class FighterSim {
 
   revive(field: SnowFieldSim, atX = this.spawnX, atZ = this.spawnZ, yaw = this.spawnYaw): void {
     this.capturedByBoulderId = null;
+    this.arrestedByCopId = null;
+    this.arrestedOut = false;
+    this.yetiEatingTargetId = null;
+    this.yetiEatTimer = 0;
+    this.eatenByYetiId = null;
+    this.eatenOut = false;
+    this.eatenShrink = 0;
     this.knockedOut = false;
     this.koTimer = 0;
     this.warmupKoTimer = 0;
@@ -471,6 +647,8 @@ export class FighterSim {
     this.yaw = yaw;
     this.aimYaw = yaw;
     this.grounded = true;
+    this.hasSlideAnchor = false;
+    this.slideCarveAccum = 0;
   }
 
   cancelPacking(): void {
@@ -546,6 +724,40 @@ export class FighterSim {
     }
     if (this.throwAnimTimer > 0) {
       this.throwAnimTimer = Math.max(0, this.throwAnimTimer - dt);
+    }
+
+    if (this.arrestedByCopId !== null || this.arrestedOut || this.eatenByYetiId !== null || this.eatenOut) {
+      this.cancelPacking();
+      this.setBuilding(false);
+      this.stopRolling(null, false);
+      this.isChargingThrow = false;
+      this.chargeElapsed = 0;
+      this.throwAnimTimer = 0;
+      this.emptyThrowHintTimer = 0;
+      this.vx = 0;
+      this.vy = 0;
+      this.vz = 0;
+      this.prevThrowHeld = input.throwHeld;
+      this.prevRollHeld = input.rollHeld;
+      this.prevJumpPressed = input.jumpPressed;
+      return;
+    }
+
+    if (this.yetiEatingTargetId !== null) {
+      this.cancelPacking();
+      this.setBuilding(false);
+      this.stopRolling(null, false);
+      this.isChargingThrow = false;
+      this.chargeElapsed = 0;
+      this.throwAnimTimer = 0;
+      if (this.stunLeft > 0) {
+        this.stunLeft = Math.max(0, this.stunLeft - dt);
+      }
+      this.integrateLocomotion(dt, createIdleInput(this.yaw), field);
+      this.prevThrowHeld = input.throwHeld;
+      this.prevRollHeld = input.rollHeld;
+      this.prevJumpPressed = input.jumpPressed;
+      return;
     }
 
     if (this.knockedOut) {
@@ -760,9 +972,46 @@ export class FighterSim {
       this.checkRollCrash(field, cb.emit);
     }
 
-    // 10) Boot prints & footsteps
+    // 10) Boot prints & footsteps (or continuous snow-slide trail for snowmen)
     const movedXZ = Math.hypot(this.x - prevX, this.z - prevZ);
-    if (this.grounded && movedXZ > 1e-4 && this.horizontalSpeed > 0.6) {
+    if (this.archetype === 'snowman' || this.archetype === 'frosty') {
+      if (!this.grounded) {
+        this.hasSlideAnchor = false;
+      } else if (movedXZ > 1e-4 && this.horizontalSpeed > 0.35) {
+        if (!this.hasSlideAnchor) {
+          this.hasSlideAnchor = true;
+          this.lastSlideX = prevX;
+          this.lastSlideZ = prevZ;
+        }
+        const segDist = Math.hypot(this.x - this.lastSlideX, this.z - this.lastSlideZ);
+        if (segDist >= 0.16) {
+          const slideRadius = this.archetype === 'frosty' ? 0.44 : 0.28;
+          cb.emit({
+            type: 'snow_slide',
+            fighterId: this.id,
+            prevX: this.lastSlideX,
+            prevZ: this.lastSlideZ,
+            x: this.x,
+            y: this.y,
+            z: this.z,
+            radius: slideRadius,
+          });
+          this.lastSlideX = this.x;
+          this.lastSlideZ = this.z;
+          this.slideCarveAccum += segDist;
+          if (this.slideCarveAccum >= 0.42) {
+            this.slideCarveAccum = 0;
+            field.carveSafe(
+              this.x,
+              this.z,
+              this.archetype === 'frosty' ? 0.46 : 0.30,
+              -0.055,
+              0.11
+            );
+          }
+        }
+      }
+    } else if (this.grounded && movedXZ > 1e-4 && this.horizontalSpeed > 0.6) {
       this.stepDist += movedXZ;
       const stride = clamp(computeStepLength(this.horizontalSpeed), 0.35, 1.3);
       if (this.stepDist >= stride) {
@@ -866,6 +1115,9 @@ export class FighterSim {
     } else if (this.stunLeft > 0) {
       targetVx = this.vx * Math.exp(-3.0 * dt);
       targetVz = this.vz * Math.exp(-3.0 * dt);
+    } else if (this.yetiEatingTargetId !== null) {
+      targetVx = 0;
+      targetVz = 0;
     } else if (!this.packing && !this.building && !this.celebrating) {
       const mLen = Math.hypot(input.moveX, input.moveZ);
       if (mLen > 0.05) {
@@ -1055,6 +1307,126 @@ export class FighterSim {
     this.vz = -fwdZ * 3.8;
     this.vy = 2.6;
     this.grounded = false;
+  }
+}
+
+/**
+ * Handles SkiFree Yeti boss picking up, hoisting, chomping, and swallowing fighters.
+ * If Yeti is stunned by a boulder or KO'd mid-eat, any victim in his grasp is rescued!
+ */
+export function stepYetiPredation(
+  dt: number,
+  fighters: readonly FighterSim[],
+  field: SnowFieldSim,
+  emit: (ev: SimEvent) => void
+): void {
+  for (const yeti of fighters) {
+    if (yeti.archetype !== 'yeti') continue;
+
+    // 1) Active eat sequence
+    if (yeti.yetiEatingTargetId !== null) {
+      const victim = fighters.find((f) => f.id === yeti.yetiEatingTargetId);
+      if (!victim || victim.eatenOut || yeti.knockedOut || yeti.stunLeft > 0) {
+        if (victim && !victim.eatenOut) {
+          victim.eatenByYetiId = null;
+          victim.eatenShrink = 0;
+          victim.y = field.sampleHeightBilinear(victim.x, victim.z);
+          victim.stunLeft = Math.max(victim.stunLeft, 0.35);
+        }
+        yeti.yetiEatingTargetId = null;
+        yeti.yetiEatTimer = 0;
+        continue;
+      }
+
+      const prevT = yeti.yetiEatTimer;
+      yeti.yetiEatTimer += dt;
+      const t = yeti.yetiEatTimer;
+      const fwdX = Math.sin(yeti.yaw);
+      const fwdZ = Math.cos(yeti.yaw);
+
+      if (t < 0.65) {
+        // Hoist victim up toward tall 3.38m Yeti's jaws
+        const u = Math.min(1, t / 0.65);
+        const s = u * u * (3 - 2 * u);
+        const reach = lerp(0.96, 0.56, s);
+        const lift = lerp(0.75, 2.62, s);
+        victim.x = yeti.x + fwdX * reach;
+        victim.z = yeti.z + fwdZ * reach;
+        victim.y = yeti.y + lift;
+        victim.yaw = yeti.yaw + Math.PI;
+        victim.eatenShrink = 0;
+      } else if (t < 1.6) {
+        // Chomp into jaws & shrink
+        const u = Math.min(1, (t - 0.65) / 0.95);
+        const reach = lerp(0.56, 0.22, u);
+        victim.x = yeti.x + fwdX * reach;
+        victim.z = yeti.z + fwdZ * reach;
+        victim.y = yeti.y + 2.65;
+        victim.yaw = yeti.yaw + Math.PI;
+        victim.eatenShrink = u * 0.85;
+        if ((prevT < 0.72 && t >= 0.72) || (prevT < 1.18 && t >= 1.18)) {
+          emit({ type: 'yeti_chomp', x: victim.x, y: victim.y, z: victim.z });
+          emit({
+            type: 'burst',
+            x: victim.x,
+            y: victim.y,
+            z: victim.z,
+            radius: 0.25,
+            awayX: fwdX,
+            awayZ: fwdZ,
+            chunks: 10,
+            speedScale: 0.45,
+            life: 0.4,
+          });
+        }
+      } else {
+        // Gulp victim completely!
+        if (!victim.eatenOut) {
+          victim.eatenByYetiId = null;
+          victim.eatenOut = true;
+          victim.eatenShrink = 1;
+          emit({ type: 'yeti_chomp', x: yeti.x, y: yeti.y + 1.8, z: yeti.z });
+        }
+        if (t >= 2.0) {
+          yeti.yetiEatingTargetId = null;
+          yeti.yetiEatTimer = 0;
+        }
+      }
+      continue;
+    }
+
+    // 2) Hunt & grab nearest touching fighter
+    if (yeti.knockedOut || yeti.stunLeft > 0) continue;
+    for (const f of fighters) {
+      if (
+        f.id === yeti.id ||
+        f.team === yeti.team ||
+        f.isOutOfRound() ||
+        f.capturedByBoulderId !== null ||
+        f.arrestedByCopId !== null ||
+        f.eatenByYetiId !== null
+      ) {
+        continue;
+      }
+      const dist = Math.hypot(f.x - yeti.x, f.z - yeti.z);
+      if (dist <= yeti.capsuleRadius + f.capsuleRadius + 0.32 && Math.abs(f.y - yeti.y) < 1.8) {
+        yeti.yetiEatingTargetId = f.id;
+        yeti.yetiEatTimer = 0;
+        yeti.yaw = Math.atan2(f.x - yeti.x, f.z - yeti.z);
+        yeti.aimYaw = yeti.yaw;
+        f.eatenByYetiId = yeti.id;
+        f.eatenShrink = 0;
+        f.cancelPacking();
+        f.stopRolling(null, false);
+        f.isChargingThrow = false;
+        f.chargeElapsed = 0;
+        f.vx = 0;
+        f.vy = 0;
+        f.vz = 0;
+        emit({ type: 'yeti_grab', x: yeti.x, y: yeti.y + 1.5, z: yeti.z });
+        break;
+      }
+    }
   }
 }
 

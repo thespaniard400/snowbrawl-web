@@ -1,5 +1,6 @@
 import { GraphicsQuality } from '../render/timeOfDay';
 import { supportsFullscreen } from '../input/touchControls';
+import { STORY_STAGES, StoryStageId } from '../sim/storyStages';
 
 export interface PersistedSettings {
   masterVolume: number;
@@ -83,6 +84,7 @@ export interface SettingsModalCallbacks {
   onAimRelativeMoveChange?: (enabled: boolean) => void;
   onToggleLightingPanel: () => void;
   onToggleHud: () => void;
+  onSelectStoryStage?: (stageId: StoryStageId) => void;
 }
 
 export class SettingsModal {
@@ -166,6 +168,11 @@ export class SettingsModal {
           </div>
         </div>
 
+        <div class="settings-section" style="margin-top:12px;padding:10px 12px">
+          <div class="settings-sec-title">Jump to Story Fight</div>
+          <div class="hud-row" id="sm-story-stages"></div>
+        </div>
+
         <div class="settings-controls">
           <div><b>Desktop:</b> WASD + Mouse · <b>Space</b> Jump · <b>LMB</b> Heater / Hold lob · <b>Hold RMB</b> Roll &amp; release to launch · <b>Q/E</b> Pack/Wall</div>
           <div><b>Phone &amp; iPad:</b> Left stick move · Tap or drag <b>THROW</b> to aim &amp; lob · Hold <b>ROLL</b> &amp; release to launch boulder · <b>PACK / WALL / JUMP</b></div>
@@ -237,6 +244,21 @@ export class SettingsModal {
     });
     this.root.querySelector('#sm-sun')?.addEventListener('click', () => this.cb.onToggleLightingPanel());
     this.root.querySelector('#sm-hud')?.addEventListener('click', () => this.cb.onToggleHud());
+
+    const smStoryRow = this.root.querySelector('#sm-story-stages');
+    if (smStoryRow) {
+      for (const stage of STORY_STAGES) {
+        const btn = document.createElement('button');
+        btn.className = 'hud-btn';
+        btn.id = `sm-story-${stage.id}`;
+        btn.textContent = `${stage.shortLabel} · ${stage.title}`;
+        btn.addEventListener('click', () => {
+          this.cb.onSelectStoryStage?.(stage.id);
+          this.setOpen(false);
+        });
+        smStoryRow.appendChild(btn);
+      }
+    }
 
     this.syncFromState(initial);
   }

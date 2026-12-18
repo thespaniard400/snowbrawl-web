@@ -117,6 +117,7 @@ async function buildBuildingLods() {
     { file: 'row_north_v.glb', ratio: 0.35, error: 0.015 },
     { file: 'row_ncorner_v.glb', ratio: 0.2, error: 0.025 },
     { file: 'row_nwcorner_v.glb', ratio: 0.2, error: 0.025 },
+    { file: 'strip_main_street.glb', ratio: 0.22, error: 0.025 },
   ];
 
   for (const cfg of configs) {
@@ -152,7 +153,28 @@ async function buildBuildingLods() {
   }
 }
 
+async function buildPropLods() {
+  const dir = path.join(ASSETS_DIR, 'props');
+  const srcPath = path.join(dir, 'lamppost_festive.glb');
+  if (!fs.existsSync(srcPath)) return;
+  const dstPath = path.join(dir, 'lamppost_festive_lod.glb');
+  const doc = await io.read(srcPath);
+  const beforeTris = countDocTris(doc);
+
+  await doc.transform(
+    simplify({ simplifier: MeshoptSimplifier, ratio: 0.48, error: 0.015 }),
+    quantize(),
+    meshopt({ encoder: MeshoptEncoder, level: 'medium' })
+  );
+  doc.createExtension(EXTMeshoptCompression).setRequired(true);
+
+  await io.write(dstPath, doc);
+  const afterTris = countDocTris(doc);
+  logSummary(`props/${path.basename(dstPath)}`, srcPath, dstPath, beforeTris, afterTris);
+}
+
 await buildVehicleLods();
 await buildCrowdKidLod();
 await buildBuildingLods();
+await buildPropLods();
 console.log('[lods] All mobile LODs built cleanly.');

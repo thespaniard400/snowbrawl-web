@@ -3,6 +3,7 @@ import { FighterSim } from '../sim/fighter';
 import { GameWorld } from '../sim/gameWorld';
 import { NetWorldSnap } from '../sim/netProtocol';
 import { SnowMenuWordId } from '../sim/snowMenu';
+import { STORY_STAGES, StoryStageId } from '../sim/storyStages';
 
 export type PlayToolMode = 'play' | 'sculpt';
 
@@ -10,6 +11,7 @@ export interface GameHudCallbacks {
   onToolModeChange: (mode: PlayToolMode) => void;
   onCoopChange: (coop: boolean) => void;
   onSelectMenuWord: (word: SnowMenuWordId) => void;
+  onSelectStoryStage: (stageId: StoryStageId) => void;
   onReturnToMenu: () => void;
   onNextRound: () => void;
   onResetSnow: () => void;
@@ -40,11 +42,13 @@ export class GameHud {
   private readonly btn1p: HTMLButtonElement;
   private readonly btn2p: HTMLButtonElement;
   private readonly btnMute: HTMLButtonElement;
+  private readonly storyStageBtns = new Map<StoryStageId, HTMLButtonElement>();
   private readonly cardsWrap: HTMLElement;
 
   private readonly scoreboardEl: HTMLElement;
   private readonly sbRedScoreEl: HTMLElement;
   private readonly sbBlueScoreEl: HTMLElement;
+  private readonly sbBlueNameEl: HTMLElement;
   private readonly sbRoundEl: HTMLElement;
   private readonly sbClockEl: HTMLElement;
   private readonly sbRedDots: HTMLElement[];
@@ -103,6 +107,9 @@ export class GameHud {
         <button class="hud-btn" id="btn-mute">Sound (M)</button>
         <button class="hud-btn" id="btn-settings">Settings (Esc)</button>
       </div>
+      <div class="hud-row" id="hud-story-stages" style="margin-bottom:5px">
+        <span style="font-size:11px;opacity:.75;align-self:center;margin-right:2px">Story:</span>
+      </div>
       <div class="hud-pad-badge" id="hud-pad-badge">Input: Keyboard + Mouse</div>
     `;
     hudRoot.appendChild(this.topPanel);
@@ -127,7 +134,7 @@ export class GameHud {
         <div class="sb-alive" id="sb-blue-dots">
           <span class="sb-dot blue"></span><span class="sb-dot blue"></span><span class="sb-dot blue"></span>
         </div>
-        <span class="sb-team-name sb-blue">Blue</span>
+        <span class="sb-team-name sb-blue" id="sb-blue-name">Blue</span>
       </div>
     `;
     hudRoot.appendChild(this.scoreboardEl);
@@ -188,6 +195,7 @@ export class GameHud {
 
     this.sbRedScoreEl = this.scoreboardEl.querySelector('#sb-red-score')!;
     this.sbBlueScoreEl = this.scoreboardEl.querySelector('#sb-blue-score')!;
+    this.sbBlueNameEl = this.scoreboardEl.querySelector('#sb-blue-name')!;
     this.sbRoundEl = this.scoreboardEl.querySelector('#sb-round')!;
     this.sbClockEl = this.scoreboardEl.querySelector('#sb-clock')!;
     this.sbRedDots = Array.from(this.scoreboardEl.querySelectorAll('#sb-red-dots .sb-dot'));
@@ -211,6 +219,20 @@ export class GameHud {
     this.topPanel.querySelector('#btn-reset')?.addEventListener('click', cb.onResetSnow);
     this.btnMute.addEventListener('click', cb.onToggleMute);
     this.topPanel.querySelector('#btn-settings')?.addEventListener('click', cb.onOpenSettings);
+
+    const storyRow = this.topPanel.querySelector('#hud-story-stages');
+    if (storyRow) {
+      for (const stage of STORY_STAGES) {
+        const btn = document.createElement('button');
+        btn.className = 'hud-btn';
+        btn.id = `btn-story-${stage.id}`;
+        btn.textContent = stage.shortLabel;
+        btn.title = `${stage.title} ([ / ] hotkeys)`;
+        btn.addEventListener('click', () => cb.onSelectStoryStage(stage.id));
+        storyRow.appendChild(btn);
+        this.storyStageBtns.set(stage.id, btn);
+      }
+    }
 
     this.btnNextRound.addEventListener('click', cb.onNextRound);
     this.btnPlayAgain.addEventListener('click', () => this.cb.onResetSnow());
@@ -325,11 +347,21 @@ export class GameHud {
       }
     }
 
+    const isStory = world.mode === 'story';
+    const stage = world.activeStoryStage;
+    for (const [id, btn] of this.storyStageBtns) {
+      btn.classList.toggle('active', isStory && stage.id === id);
+    }
+
     if (isMatch) {
+      const wantEnemyLabel = isStory ? stage.enemyTeamName : 'Blue';
+      if (this.sbBlueNameEl.textContent !== wantEnemyLabel) {
+        this.sbBlueNameEl.textContent = wantEnemyLabel;
+      }
       this.sbRedScoreEl.textContent = String(world.teamWins[0]);
       this.sbBlueScoreEl.textContent = String(world.teamWins[1]);
       const todName = todLabel(todClock);
-      const nextRoundTxt = `ROUND ${world.round} · ${todName}`;
+      const nextRoundTxt = isStory ? `STORY ${stage.stageNumber} · ${todName}` : `ROUND ${world.round} · ${todName}`;
       if (nextRoundTxt !== this.lastRoundText) {
         this.lastRoundText = nextRoundTxt;
         this.sbRoundEl.textContent = nextRoundTxt;
@@ -343,29 +375,55 @@ export class GameHud {
         this.sbClockEl.textContent = nextClockTxt;
       }
 
+      const redTotal = world.fighters.filter((f) => f.team === 0).length;
+      const blueTotal = world.fighters.filter((f) => f.team === 1).length;
       const redAlive = world.countStanding(0);
       const blueAlive = world.countStanding(1);
       for (let i = 0; i < 3; i++) {
-        this.sbRedDots[i]?.classList.toggle('on', i < redAlive);
-        this.sbBlueDots[i]?.classList.toggle('on', i < blueAlive);
+        const redDot = this.sbRedDots[i];
+        if (redDot) {
+          redDot.style.display = i < Math.max(1, redTotal) ? '' : 'none';
+          redDot.classList.toggle('on', i < redAlive);
+        }
+        const blueDot = this.sbBlueDots[i];
+        if (blueDot) {
+          blueDot.style.display = i < Math.max(1, blueTotal) ? '' : 'none';
+          blueDot.classList.toggle('on', i < blueAlive);
+        }
       }
     }
 
+    const blueWinnerLabel = isStory ? stage.enemyWinName : 'BLUE TEAM';
+    const blueShortLabel = isStory ? stage.enemyTeamName : 'Blue';
     if (world.matchPhase === 'round_over') {
       this.bannerEl.style.display = 'flex';
-      const wTxt = world.lastRoundWinner === 0 ? 'RED TEAM WINS' : world.lastRoundWinner === 1 ? 'BLUE TEAM WINS' : 'ROUND DRAW';
-      this.bannerTitleEl.textContent = `${wTxt} ROUND ${world.round}!`;
-      const nextTod = TOD_NAMES[Math.min(2, world.round)];
-      this.bannerSubEl.textContent = `Score: Red ${world.teamWins[0]} – ${world.teamWins[1]} Blue · Next: Round ${world.round + 1} (${nextTod})`;
+      const wTxt = world.lastRoundWinner === 0 ? 'RED TEAM WINS' : world.lastRoundWinner === 1 ? `${blueWinnerLabel} WINS` : 'ROUND DRAW';
+      this.bannerTitleEl.textContent = isStory
+        ? `${wTxt} STAGE ${stage.stageNumber}!`
+        : `${wTxt} ROUND ${world.round}!`;
+      if (isStory) {
+        const nextStage = STORY_STAGES[world.storyStageIndex + 1];
+        if (world.lastRoundWinner === 0 && nextStage) {
+          this.bannerSubEl.textContent = `Score: Red ${world.teamWins[0]} – ${world.teamWins[1]} ${blueShortLabel} · Next: ${nextStage.shortLabel} (${nextStage.title})`;
+          this.btnNextRound.textContent = 'Next Stage';
+        } else {
+          this.bannerSubEl.textContent = `Score: Red ${world.teamWins[0]} – ${world.teamWins[1]} ${blueShortLabel} · Retry ${stage.shortLabel}`;
+          this.btnNextRound.textContent = 'Retry Stage';
+        }
+      } else {
+        const nextTod = TOD_NAMES[Math.min(2, world.round)];
+        this.bannerSubEl.textContent = `Score: Red ${world.teamWins[0]} – ${world.teamWins[1]} ${blueShortLabel} · Next: Round ${world.round + 1} (${nextTod})`;
+        this.btnNextRound.textContent = 'Next Round';
+      }
       this.btnNextRound.style.display = 'inline-block';
       this.btnPlayAgain.style.display = 'none';
       this.btnPlayAgain.textContent = 'Play Again';
     } else if (world.matchPhase === 'match_over') {
       this.bannerEl.style.display = 'flex';
       const champ =
-        world.teamWins[0] > world.teamWins[1] ? 'RED TEAM WINS THE MATCH!' : world.teamWins[1] > world.teamWins[0] ? 'BLUE TEAM WINS THE MATCH!' : 'MATCH DRAW!';
-      this.bannerTitleEl.textContent = champ;
-      this.bannerSubEl.textContent = `Final Score: Red ${world.teamWins[0]} – ${world.teamWins[1]} Blue`;
+        world.teamWins[0] > world.teamWins[1] ? 'RED TEAM WINS THE MATCH!' : world.teamWins[1] > world.teamWins[0] ? `${blueWinnerLabel} WINS THE MATCH!` : 'MATCH DRAW!';
+      this.bannerTitleEl.textContent = isStory ? 'STORY CLEAR!' : champ;
+      this.bannerSubEl.textContent = `Final Score: Red ${world.teamWins[0]} – ${world.teamWins[1]} ${blueShortLabel}`;
       this.btnNextRound.style.display = 'none';
       this.btnPlayAgain.style.display = 'inline-block';
       this.btnPlayAgain.textContent = 'Play Again';
@@ -441,11 +499,16 @@ export class GameHud {
       }
     }
 
+    const isStoryOnline = snap.matchMode === 'story';
     if (inMatch) {
+      const wantEnemyLabel = isStoryOnline ? 'Frosty' : 'Blue';
+      if (this.sbBlueNameEl.textContent !== wantEnemyLabel) {
+        this.sbBlueNameEl.textContent = wantEnemyLabel;
+      }
       this.sbRedScoreEl.textContent = String(snap.wins[0]);
       this.sbBlueScoreEl.textContent = String(snap.wins[1]);
       const todName = todLabel(todClock);
-      const modeTag = snap.matchMode === 'story' ? 'STORY' : 'VERSUS';
+      const modeTag = isStoryOnline ? 'STORY' : 'VERSUS';
       const nextRoundTxt = `${modeTag} R${snap.round} · ${todName}`;
       if (nextRoundTxt !== this.lastRoundText) {
         this.lastRoundText = nextRoundTxt;
@@ -460,22 +523,34 @@ export class GameHud {
         this.sbClockEl.textContent = nextClockTxt;
       }
 
-      const redAlive = snap.fighters.filter((f) => f.t === 0 && f.ko === 0).length;
-      const blueAlive = snap.fighters.filter((f) => f.t === 1 && f.ko === 0).length;
+      const redTotal = snap.fighters.filter((f) => f.t === 0).length;
+      const blueTotal = snap.fighters.filter((f) => f.t === 1).length;
+      const redAlive = snap.fighters.filter((f) => f.t === 0 && f.ko === 0 && f.eo !== 1).length;
+      const blueAlive = snap.fighters.filter((f) => f.t === 1 && f.ko === 0 && f.eo !== 1).length;
       for (let i = 0; i < 3; i++) {
-        this.sbRedDots[i]?.classList.toggle('on', i < redAlive);
-        this.sbBlueDots[i]?.classList.toggle('on', i < blueAlive);
+        const redDot = this.sbRedDots[i];
+        if (redDot) {
+          redDot.style.display = i < Math.max(1, redTotal) ? '' : 'none';
+          redDot.classList.toggle('on', i < redAlive);
+        }
+        const blueDot = this.sbBlueDots[i];
+        if (blueDot) {
+          blueDot.style.display = i < Math.max(1, blueTotal) ? '' : 'none';
+          blueDot.classList.toggle('on', i < blueAlive);
+        }
       }
     }
 
+    const onlineBlueWin = isStoryOnline ? "FROSTY'S CREW" : 'BLUE TEAM';
+    const onlineBlueShort = isStoryOnline ? 'Frosty' : 'Blue';
     if (snap.phase === 'round_over') {
       this.bannerEl.style.display = 'flex';
-      const wTxt = snap.lastWinner === 0 ? 'RED TEAM WINS' : snap.lastWinner === 1 ? 'BLUE TEAM WINS' : 'ROUND DRAW';
+      const wTxt = snap.lastWinner === 0 ? 'RED TEAM WINS' : snap.lastWinner === 1 ? `${onlineBlueWin} WINS` : 'ROUND DRAW';
       this.bannerTitleEl.textContent = `${wTxt} ROUND ${snap.round}!`;
       const nextTod = TOD_NAMES[Math.min(2, snap.round)];
       this.bannerSubEl.textContent = isHost
-        ? `Score: Red ${snap.wins[0]} – ${snap.wins[1]} Blue · Next: Round ${snap.round + 1} (${nextTod})`
-        : `Score: Red ${snap.wins[0]} – ${snap.wins[1]} Blue · Next round starting soon…`;
+        ? `Score: Red ${snap.wins[0]} – ${snap.wins[1]} ${onlineBlueShort} · Next: Round ${snap.round + 1} (${nextTod})`
+        : `Score: Red ${snap.wins[0]} – ${snap.wins[1]} ${onlineBlueShort} · Next round starting soon…`;
       this.btnNextRound.style.display = isHost ? 'inline-block' : 'none';
       this.btnPlayAgain.style.display = 'none';
       this.btnBannerMenu.textContent = isHost ? 'Snow Menu' : 'Leave';
@@ -485,12 +560,12 @@ export class GameHud {
         snap.wins[0] > snap.wins[1]
           ? 'RED TEAM WINS THE MATCH!'
           : snap.wins[1] > snap.wins[0]
-            ? 'BLUE TEAM WINS THE MATCH!'
+            ? `${onlineBlueWin} WINS THE MATCH!`
             : 'MATCH DRAW!';
       this.bannerTitleEl.textContent = champ;
       this.bannerSubEl.textContent = isHost
-        ? `Final Score: Red ${snap.wins[0]} – ${snap.wins[1]} Blue`
-        : `Final Score: Red ${snap.wins[0]} – ${snap.wins[1]} Blue · Returning to Snow Menu…`;
+        ? `Final Score: Red ${snap.wins[0]} – ${snap.wins[1]} ${onlineBlueShort}`
+        : `Final Score: Red ${snap.wins[0]} – ${snap.wins[1]} ${onlineBlueShort} · Returning to Snow Menu…`;
       this.btnNextRound.style.display = 'none';
       this.btnPlayAgain.style.display = isHost ? 'inline-block' : 'none';
       this.btnBannerMenu.textContent = isHost ? 'Snow Menu' : 'Leave';

@@ -27,6 +27,11 @@ const BUILDING_SLOTS: Record<string, SlotConfig> = {
   snow: { texSet: 'flat', mortar: [1, 1, 1], roughness: 0.5, emissive: 0.0 },
   awning_a: { texSet: 'flat', mortar: [1, 1, 1], roughness: 0.9, emissive: 0.0 },
   awning_b: { texSet: 'flat', mortar: [1, 1, 1], roughness: 0.9, emissive: 0.0 },
+  ice: { texSet: 'flat', mortar: [1, 1, 1], roughness: 0.2, emissive: 0.0 },
+  garland: { texSet: 'flat', mortar: [1, 1, 1], roughness: 0.85, emissive: 0.0 },
+  bow: { texSet: 'flat', mortar: [1, 1, 1], roughness: 0.6, emissive: 0.0 },
+  bulb: { texSet: 'flat', mortar: [1, 1, 1], roughness: 0.25, emissive: 1.8 },
+  wire: { texSet: 'flat', mortar: [1, 1, 1], roughness: 0.75, emissive: 0.0 },
   glass_lit: { texSet: 'window', mortar: [1, 1, 1], roughness: 0.3, emissive: 1.6 },
   glass_dark: { texSet: 'window', mortar: [1, 1, 1], roughness: 0.08, emissive: 0.0 },
 };

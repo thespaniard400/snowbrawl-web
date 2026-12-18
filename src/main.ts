@@ -3,9 +3,10 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { ARENA_CAM, TOWN } from './sim/coords';
 import { GameMode, GameWorld } from './sim/gameWorld';
 import { normalizeRoomCode, PUBLIC_ROOM } from './sim/netProtocol';
-import { FULL_BOULDER_RADIUS } from './sim/projectiles';
+import { FULL_BOULDER_RADIUS, SnowballSim } from './sim/projectiles';
 import { SnowFieldSim } from './sim/snowField';
 import { SnowMenuWordId } from './sim/snowMenu';
+import { resolveStoryStage, STORY_STAGES, StoryStageId } from './sim/storyStages';
 import { TownCrowdSim } from './sim/townCrowd';
 import { TownTrafficSim } from './sim/townTraffic';
 import { getStoredPlayerName, OnlineClient } from './net/onlineClient';
@@ -18,6 +19,8 @@ import { advanceMenuTod, GraphicsQuality, stepTodSmooth, TimeOfDayRig, wrapTodCl
 import { SnowfallParticles } from './render/snowfall';
 import { MayaCameraController } from './render/mayaCamera';
 import { KidRig, loadKidTemplate } from './render/kidRig';
+import { CastCharacterRig, CastTemplateKey, loadCastTemplates } from './render/castCharacterRig';
+import { loadSnowmanTemplates, SnowmanRig } from './render/snowmanRig';
 import { ProjectileRenderer } from './render/projectileRenderer';
 import { SnowMenuRenderer } from './render/snowMenuRenderer';
 import { TutorialRenderer } from './render/tutorialRenderer';
@@ -99,13 +102,16 @@ async function main(): Promise<void> {
   const params = new URLSearchParams(window.location.search);
   const demoMode = params.get('demo');
   const rawMode = params.get('mode');
+  const initialStoryStage = resolveStoryStage(params.get('stage'));
   const initialCoop = params.get('coop') === '1';
   const hasManualTodParam = params.has('tod');
   const initialTod = Number(params.get('tod') ?? '0');
 
   let bootGameMode: GameMode = 'menu';
   let bootToolMode: PlayToolMode = 'play';
-  if (rawMode === 'story' || rawMode === 'versus' || rawMode === 'practice') {
+  if (initialStoryStage) {
+    bootGameMode = 'story';
+  } else if (rawMode === 'story' || rawMode === 'versus' || rawMode === 'practice') {
     bootGameMode = rawMode;
   } else if (rawMode === 'sculpt') {
     bootGameMode = 'practice';
@@ -145,6 +151,9 @@ async function main(): Promise<void> {
 
   setLoading(0.08, 'Preparing snow arena & living town…');
   const world = new GameWorld(new SnowFieldSim(), bootGameMode);
+  if (initialStoryStage) {
+    world.startStoryStage(initialStoryStage.id, true);
+  }
   world.setCoopMode(initialCoop);
   const sim = world.field;
   const snowMesh = new SnowFieldMesh(sim);
@@ -157,7 +166,7 @@ async function main(): Promise<void> {
 
   setLoading(0.18, 'Loading materials, town, vehicles & characters…');
   const bank = await loadTownMaterials();
-  const [town, kidTemplate, crowdKidTemplate, trafficRenderer, sleighFlyover] = await Promise.all([
+  const [town, kidTemplate, crowdKidTemplate, snowmanTemplates, castTemplates, trafficRenderer, sleighFlyover] = await Promise.all([
     buildTownScene(
       bank,
       snowMesh.decals.texture,
@@ -166,6 +175,8 @@ async function main(): Promise<void> {
     ),
     loadKidTemplate(),
     useMobileLods ? loadKidTemplate('./assets/characters/kid_lod.glb') : loadKidTemplate(),
+    loadSnowmanTemplates(),
+    loadCastTemplates(),
     TownTrafficRenderer.create(traffic, useMobileLods),
     SleighFlyover.create(),
   ]);
@@ -173,7 +184,7 @@ async function main(): Promise<void> {
   scene.add(trafficRenderer.group);
   scene.add(sleighFlyover.group);
 
-  const crowdRenderer = new TownCrowdRenderer(crowd, crowdKidTemplate);
+  const crowdRenderer = new TownCrowdRenderer(crowd, crowdKidTemplate, castTemplates);
   scene.add(crowdRenderer.group);
 
   const snowMenuRenderer = new SnowMenuRenderer(world.menu);
@@ -202,8 +213,9 @@ async function main(): Promise<void> {
     lastTime = performance.now();
   });
 
-  // Dynamic fighter KidRigs map synced whenever roster changes
-  const kidRigs = new Map<string, KidRig>();
+  // Dynamic fighter rigs (KidRig, SnowmanRig, or CastCharacterRig) synced whenever roster or archetype changes
+  type FighterRig = KidRig | SnowmanRig | CastCharacterRig;
+  const kidRigs = new Map<string, FighterRig>();
   const syncKidRigs = (
     fightersList: readonly (typeof world.fighters)[number][] = world.fighters,
     playerByFighter?: Map<string, { id: string; name: string; team: 0 | 1 }>,
@@ -213,8 +225,21 @@ async function main(): Promise<void> {
     for (const f of fightersList) {
       liveIds.add(f.id);
       let rig = kidRigs.get(f.id);
-      if (!rig) {
-        rig = new KidRig(f.id, f.team, kidTemplate);
+      const curArch =
+        rig instanceof SnowmanRig ? rig.archetype : rig instanceof CastCharacterRig ? rig.archetype : rig ? 'kid' : null;
+      const curVar = rig instanceof CastCharacterRig ? rig.textureVariant : 0;
+      if (!rig || curArch !== f.archetype || curVar !== f.textureVariant) {
+        if (rig) {
+          scene.remove(rig.root);
+        }
+        if (f.archetype === 'snowman' || f.archetype === 'frosty') {
+          rig = new SnowmanRig(f.id, f.team, f.archetype, snowmanTemplates);
+        } else if (f.archetype !== 'kid') {
+          const tplKey = f.archetype as CastTemplateKey;
+          rig = new CastCharacterRig(f.id, f.team, f.archetype, f.textureVariant, castTemplates[tplKey]);
+        } else {
+          rig = new KidRig(f.id, f.team, kidTemplate);
+        }
         scene.add(rig.root);
         kidRigs.set(f.id, rig);
       }
@@ -262,7 +287,9 @@ async function main(): Promise<void> {
   projectileRenderer.setWarmupVisible(false);
   snowMenuRenderer.group.visible = prevMenuVis;
   snowMenuRenderer.lobbyGroup.visible = prevLobbyVis;
-  tod.setClock(!Number.isNaN(initialTod) ? initialTod : 0);
+  snowMesh.decals.clear();
+  const bootTod = hasManualTodParam ? (!Number.isNaN(initialTod) ? initialTod : 0) : initialStoryStage ? initialStoryStage.startTod : 0;
+  tod.setClock(bootTod);
 
   if (params.get('sleigh') === '1') {
     sleighFlyover.triggerTestFlyover();
@@ -327,6 +354,7 @@ async function main(): Promise<void> {
     lobbyBar.sync(false, null, null, 0, true);
     manualTodOverride = false;
     world.startMode('menu', true);
+    crowd.resetForRound(world.fighters);
     snowMesh.decals.clear();
     snowMesh.sync();
     syncKidRigs();
@@ -456,6 +484,7 @@ async function main(): Promise<void> {
   const onSelectMenuWord = (word: SnowMenuWordId): void => {
     manualTodOverride = false;
     world.selectMenuWord(word);
+    crowd.resetForRound(world.fighters);
     flushPendingMenuAction();
     snowMesh.decals.clear();
     snowMesh.sync();
@@ -468,9 +497,11 @@ async function main(): Promise<void> {
     }
     manualTodOverride = false;
     world.resetAll();
+    crowd.resetForRound(world.fighters);
     if (world.mode === 'story' || world.mode === 'versus') {
-      lastAutoTod = 0;
-      tod.setClock(0);
+      const stageTod = world.mode === 'story' ? world.activeStoryStage.startTod : 0;
+      lastAutoTod = stageTod;
+      tod.setClock(stageTod);
       lightingPanel.syncFromModel();
     }
     snowMesh.decals.clear();
@@ -478,18 +509,56 @@ async function main(): Promise<void> {
     syncKidRigs();
   };
 
+  const jumpToStoryStage = (stageOrId: StoryStageId | number | string): void => {
+    if (online.isConnected) {
+      online.disconnect();
+      onlineModal.setRoomContext(null, false);
+      lobbyBar.sync(false, null, null, 0, false);
+    }
+    manualTodOverride = false;
+    const stage = world.startStoryStage(stageOrId, true);
+    crowd.resetForRound(world.fighters);
+    lastAutoTod = stage.startTod;
+    tod.setClock(stage.startTod);
+    lightingPanel.syncFromModel();
+    snowMesh.decals.clear();
+    snowMesh.sync();
+    syncKidRigs();
+  };
+
+  const advanceRoundOrStage = (): void => {
+    if (online.isConnected) {
+      online.requestRematch();
+      return;
+    }
+    const prevStageIdx = world.storyStageIndex;
+    world.startNextRound();
+    crowd.resetForRound(world.fighters);
+    if (world.mode === 'story') {
+      lastAutoTod = world.activeStoryStage.startTod;
+      tod.setClock(world.activeStoryStage.startTod);
+      lightingPanel.syncFromModel();
+      if (world.storyStageIndex !== prevStageIdx || world.lastRoundWinner === -1) {
+        snowMesh.decals.clear();
+      }
+      snowMesh.sync();
+      syncKidRigs();
+    }
+  };
+
   const gameHud = new GameHud(hudRoot, {
     onToolModeChange: setToolMode,
     onCoopChange: setCoop,
     onSelectMenuWord,
+    onSelectStoryStage: jumpToStoryStage,
     onReturnToMenu: returnToMenu,
-    onNextRound: () => {
-      if (online.isConnected) online.requestRematch();
-      else world.startNextRound();
-    },
+    onNextRound: advanceRoundOrStage,
     onResetSnow: resetSnowAndDecals,
     onRevive: () => {
-      if (!online.isConnected) world.reviveAll();
+      if (!online.isConnected) {
+        world.reviveAll();
+        crowd.resetForRound(world.fighters);
+      }
     },
     onResetCam: () => mayaCam.resetToArenaCam(),
     onToggleMute: toggleMute,
@@ -615,6 +684,7 @@ async function main(): Promise<void> {
     onToggleHud: () => {
       gameHud.toggleControlsVisible();
     },
+    onSelectStoryStage: jumpToStoryStage,
   });
 
   const howToPlayModal = new HowToPlayModal(hudRoot, {
@@ -717,9 +787,17 @@ async function main(): Promise<void> {
       saveSettings(settings);
       gameHud.setMuted(sfx.muted);
       settingsModal.syncFromState(settings);
+    } else if (e.key === '[' && !online.isConnected) {
+      const curIdx = world.mode === 'story' ? world.storyStageIndex : 0;
+      const prevIdx = (curIdx - 1 + STORY_STAGES.length) % STORY_STAGES.length;
+      jumpToStoryStage(STORY_STAGES[prevIdx].id);
+    } else if (e.key === ']' && !online.isConnected) {
+      const curIdx = world.mode === 'story' ? world.storyStageIndex : -1;
+      const nextIdx = (curIdx + 1) % STORY_STAGES.length;
+      jumpToStoryStage(STORY_STAGES[nextIdx].id);
     } else if ((e.key === ' ' || e.key === 'Enter') && world.matchPhase === 'round_over' && world.phaseElapsed > 0.8) {
       e.preventDefault();
-      world.startNextRound();
+      advanceRoundOrStage();
     }
   });
 
@@ -751,9 +829,50 @@ async function main(): Promise<void> {
       saveSettings(settings);
       settingsModal.syncFromState(settings);
     },
+    storyStages: STORY_STAGES,
+    startStoryStage: jumpToStoryStage,
+    hitCarolerTroupe: (troupeId = 1) => {
+      const target = crowd.people.find((p) => p.troupeId === troupeId);
+      const p1 = world.getFighter('p1');
+      if (!target || !p1) return false;
+      const dx = target.x - p1.x;
+      const dz = target.z - p1.z;
+      const d = Math.hypot(dx, dz) || 1;
+      const ball = new SnowballSim(9900 + Math.floor(Math.random() * 999), p1.id, p1.team, {
+        originX: target.x - (dx / d) * 0.25,
+        originY: 1.0,
+        originZ: target.z - (dz / d) * 0.25,
+        velX: (dx / d) * 16,
+        velY: 0,
+        velZ: (dz / d) * 16,
+      });
+      world.snowballs.push(ball);
+      return true;
+    },
+    hitNearestCop: () => {
+      const p1 = world.getFighter('p1');
+      const cops = crowd.people.filter((p) => p.kind === 'cop');
+      if (!p1 || cops.length === 0) return false;
+      cops.sort((a, b) => Math.hypot(a.x - p1.x, a.z - p1.z) - Math.hypot(b.x - p1.x, b.z - p1.z));
+      const target = cops[0];
+      const dx = target.x - p1.x;
+      const dz = target.z - p1.z;
+      const d = Math.hypot(dx, dz) || 1;
+      const ball = new SnowballSim(9800 + Math.floor(Math.random() * 999), p1.id, p1.team, {
+        originX: target.x - (dx / d) * 0.2,
+        originY: 1.0,
+        originZ: target.z - (dz / d) * 0.2,
+        velX: (dx / d) * 16,
+        velY: 0,
+        velZ: (dz / d) * 16,
+      });
+      world.snowballs.push(ball);
+      return true;
+    },
     startMode: (m: GameMode) => {
       manualTodOverride = false;
       world.startMode(m, true);
+      crowd.resetForRound(world.fighters);
       if (m === 'story' || m === 'versus') {
         lastAutoTod = 0;
         tod.setClock(0);
@@ -777,6 +896,7 @@ async function main(): Promise<void> {
     }),
   };
 
+  let lastSlideSfxMs = 0;
   const dispatchSimEvents = (evs: readonly Parameters<typeof world.events.push>[0][]): void => {
     for (const ev of evs) {
       switch (ev.type) {
@@ -784,6 +904,15 @@ async function main(): Promise<void> {
           snowMesh.decals.stampBootPrint(ev.x, ev.z, ev.moveYaw, ev.isLeft);
           sfx.playAt('Footstep', ev.x, ev.y, ev.z, camera, ev.isLocalHuman ? 0.5 : 0.22, 1.0, 0.1);
           break;
+        case 'snow_slide': {
+          snowMesh.decals.stampSlideTrail(ev.prevX, ev.prevZ, ev.x, ev.z, ev.radius);
+          const nowMs = performance.now();
+          if (nowMs - lastSlideSfxMs > 460) {
+            lastSlideSfxMs = nowMs;
+            sfx.playAt('Footstep', ev.x, ev.y, ev.z, camera, 0.14, 0.85, 0.08);
+          }
+          break;
+        }
         case 'throw':
           sfx.playAt('Throw', ev.x, ev.y, ev.z, camera, 0.7, 1.0, 0.1);
           break;
@@ -822,6 +951,27 @@ async function main(): Promise<void> {
           break;
         case 'tutorial_clear':
           sfx.playTutorialFanfare(ev.isFinal);
+          break;
+        case 'bowling_strike':
+          sfx.playBowlingStrike(ev.x, ev.y, ev.z, camera);
+          break;
+        case 'cop_warn':
+          sfx.playCopWhistle(ev.x, ev.y, ev.z, camera, false);
+          break;
+        case 'cop_chase':
+          sfx.playCopWhistle(ev.x, ev.y, ev.z, camera, true);
+          break;
+        case 'carol_chime':
+          sfx.playCarolChime(ev.x, ev.y, ev.z, camera);
+          break;
+        case 'yeti_grab':
+          sfx.playYetiRoar(ev.x, ev.y, ev.z, camera);
+          break;
+        case 'yeti_chomp':
+          sfx.playYetiChomp(ev.x, ev.y, ev.z, camera);
+          break;
+        case 'yeti_stun':
+          sfx.playYetiStun(ev.x, ev.y, ev.z, camera);
           break;
         case 'burst':
           projectileRenderer.spawnBurst(
@@ -874,9 +1024,6 @@ async function main(): Promise<void> {
       const emitTownEvent = (ev: Parameters<typeof world.events.push>[0]): void => {
         world.events.push(ev);
       };
-      traffic.step(dt, emitTownEvent, crowd.people);
-      crowd.step(dt, traffic);
-
       const localFid = online.localFighterId ?? 'p1';
       const inputs = inputMgr.sample(online.getCurrentFighters(), localFid);
       const localInput = inputs[localFid] ?? inputs['p1'];
@@ -885,8 +1032,11 @@ async function main(): Promise<void> {
       }
       const renderModels = online.syncRenderModels(dt, inputMgr.enabled ? localInput : undefined);
 
+      traffic.step(dt, emitTownEvent, crowd.people);
+      crowd.step(dt, traffic, renderModels.fighters, sim, emitTownEvent, snap.phase === 'lobby');
+
       traffic.handleHits(renderModels.snowballs, renderModels.boulders, sim, emitTownEvent);
-      crowd.handleHits(renderModels.snowballs, renderModels.boulders, sim, emitTownEvent);
+      crowd.handleHits(renderModels.snowballs, renderModels.boulders, sim, emitTownEvent, renderModels.fighters);
 
       dispatchSimEvents(world.drainEvents());
       dispatchSimEvents(online.drainEvents());
@@ -950,7 +1100,7 @@ async function main(): Promise<void> {
       snowMenuRenderer.syncOnlineLobby(false, sim, me?.team ?? 0, menuSunDir, snowMesh.uniforms);
       tutorialRenderer.sync(false, world.tutorial, sim, dt, inputMgr.getInputMode(), menuSunDir, snowMesh.uniforms);
       trafficRenderer.sync(traffic);
-      crowdRenderer.sync(crowd, dt);
+      crowdRenderer.sync(crowd, dt, sim);
       sleighFlyover.sync(dt, snap.round, snap.roomElapsed, snap.phase === 'playing');
       snowfall.update(dt);
       snowMesh.sync();
@@ -988,7 +1138,7 @@ async function main(): Promise<void> {
           world.events.push(ev);
         };
         traffic.step(dt, emitTownEvent, crowd.people);
-        crowd.step(dt, traffic);
+        crowd.step(dt, traffic, world.fighters, sim, emitTownEvent, world.mode === 'menu');
 
         // 2) Step authoritative arena world (+ check mode changes -> syncKidRigs)
         const prevMode = world.mode;
@@ -1056,7 +1206,7 @@ async function main(): Promise<void> {
           snowMesh.uniforms
         );
         trafficRenderer.sync(traffic);
-        crowdRenderer.sync(crowd, dt);
+        crowdRenderer.sync(crowd, dt, sim);
         sleighFlyover.sync(dt, world.round, world.roundElapsed, world.matchPhase === 'playing');
         snowfall.update(dt);
         snowMesh.sync();

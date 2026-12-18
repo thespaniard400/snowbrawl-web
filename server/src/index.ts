@@ -1,6 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import { BotBrain } from '../../src/sim/botBrain';
-import { createIdleInput, FighterInput, FighterSim, SimEvent, StepCallbacks, ThrowLaunchData } from '../../src/sim/fighter';
+import { createIdleInput, encodeArchetype, FighterInput, FighterSim, SimEvent, StepCallbacks, stepYetiPredation, ThrowLaunchData } from '../../src/sim/fighter';
 import { MenuLobberController } from '../../src/sim/menuLobber';
 import {
   cleanPlayerName,
@@ -22,6 +22,7 @@ import {
 import { BoulderSim, SnowballSim } from '../../src/sim/projectiles';
 import { SnowEditOp, SnowFieldSim } from '../../src/sim/snowField';
 import { SnowMenuSim } from '../../src/sim/snowMenu';
+import { STORY_STAGES } from '../../src/sim/storyStages';
 
 export interface Env {
   ROOMS: DurableObjectNamespace<SnowbrawlRoom>;
@@ -475,10 +476,18 @@ export class SnowbrawlRoom extends DurableObject<Env> {
       }
     }
 
-    for (let i = 0; i < MAX_TEAM_HUMANS; i++) {
+    const stage = mode === 'story' ? STORY_STAGES[Math.min(Math.max(0, this.round - 1), STORY_STAGES.length - 1)] : null;
+    const enemyCount = stage ? stage.enemies.length : MAX_TEAM_HUMANS;
+    for (let i = 0; i < enemyCount && i < MAX_TEAM_HUMANS; i++) {
       const slotId = `b${i + 1}`;
       const human = blueHumans[i];
-      const f = new FighterSim(slotId, 1, Boolean(human), 6.8, slotZ[i], -Math.PI * 0.5);
+      const spec = stage?.enemies[i];
+      const baseZ = enemyCount === 1 ? 0 : slotZ[i];
+      const xPos = enemyCount === 1 ? 7.0 : 6.8;
+      const f = new FighterSim(slotId, 1, Boolean(human), xPos, baseZ + (spec?.zOffset ?? 0), -Math.PI * 0.5);
+      if (mode === 'story' && !human && spec) {
+        f.setArchetype(spec.archetype, spec.variant ?? 0);
+      }
       f.y = this.snowField.sampleHeightBilinear(f.x, f.z);
       this.fighters.push(f);
       if (human) {
@@ -507,6 +516,15 @@ export class SnowbrawlRoom extends DurableObject<Env> {
     this.snowballs.length = 0;
     this.boulders.length = 0;
     this.events.length = 0;
+    if (this.matchMode === 'story') {
+      const stage = STORY_STAGES[Math.min(Math.max(0, this.round - 1), STORY_STAGES.length - 1)];
+      for (let i = 0; i < MAX_TEAM_HUMANS; i++) {
+        const enemy = this.fighters.find((ft) => ft.id === `b${i + 1}`);
+        if (enemy && !enemy.isHuman) {
+          enemy.setArchetype(stage.enemies[i]?.archetype ?? 'kid');
+        }
+      }
+    }
     for (const f of this.fighters) {
       f.revive(this.snowField);
     }
@@ -519,7 +537,7 @@ export class SnowbrawlRoom extends DurableObject<Env> {
   private countStanding(team: 0 | 1): number {
     let n = 0;
     for (const f of this.fighters) {
-      if (f.team === team && !f.knockedOut) n++;
+      if (f.team === team && !f.isOutOfRound()) n++;
     }
     return n;
   }
@@ -615,6 +633,10 @@ export class SnowbrawlRoom extends DurableObject<Env> {
           player.wasThrowHeld = throwNow;
         }
       }
+    }
+
+    if (this.phase === 'playing') {
+      stepYetiPredation(dt, this.fighters, this.snowField, emit);
     }
 
     for (const ball of this.snowballs) {
@@ -735,6 +757,14 @@ export class SnowbrawlRoom extends DurableObject<Env> {
       tc: f.throwCount,
       pc: f.packStartCounter,
       lw: f.lastThrowWasWoundUp ? 1 : 0,
+      ar: encodeArchetype(f.archetype),
+      tv: f.textureVariant,
+      hm: f.hitsToKnockout,
+      ye: f.yetiEatingTargetId ? 1 : 0,
+      yet: r2(f.yetiEatTimer),
+      eb: f.eatenByYetiId ? 1 : 0,
+      eo: f.eatenOut ? 1 : 0,
+      es: r2(f.eatenShrink),
     }));
 
     const balls: NetBallSnap[] = this.snowballs.map((b) => ({

@@ -59,6 +59,7 @@ export class BotBrain {
   private rollCooldown = 4.0;
   private rollGoalRadius = 0.52;
   private rollSteerSide = 1;
+  private hopTimer = 1.2;
 
   // Tunables matching SnowBotComponent.h (cm -> m)
   private readonly coverMinHeight = 1.9;
@@ -87,6 +88,7 @@ export class BotBrain {
     this.peekSide = seedOffset % 2 === 0 ? 1 : -1;
     this.strafeSide = seedOffset % 2 === 0 ? -1 : 1;
     this.rollCooldown = 2.5 + ((seedOffset * 1.17) % 3.5);
+    this.hopTimer = 0.7 + ((seedOffset * 0.43) % 1.1);
   }
 
   resetForRound(): void {
@@ -105,6 +107,7 @@ export class BotBrain {
     this.detourTime = 0;
     this.rollCooldown = 2.5 + Math.random() * 3.5;
     this.throwTimer = 0.4 + Math.random() * 1.2;
+    this.hopTimer = 0.65 + Math.random() * 1.0;
   }
 
   private hasClearShot(field: SnowFieldSim, ax: number, az: number, bx: number, bz: number, clearanceY = 0.65): boolean {
@@ -143,7 +146,7 @@ export class BotBrain {
     let bestClearD2 = Number.MAX_VALUE;
 
     for (const f of fighters) {
-      if (f.id === me.id || f.knockedOut || f.team === me.team) continue;
+      if (f.id === me.id || f.isOutOfRound() || f.team === me.team || f.eatenByYetiId !== null) continue;
       const dx = f.x - me.x;
       const dz = f.z - me.z;
       const d2 = dx * dx + dz * dz;
@@ -258,6 +261,18 @@ export class BotBrain {
       this.wantedMove = true;
       this.lastMoveX = mx / len;
       this.lastMoveZ = mz / len;
+      if (
+        (me.archetype === 'snowman' || me.archetype === 'frosty') &&
+        this.hopTimer <= 0 &&
+        me.grounded &&
+        !me.rolling &&
+        !me.packing &&
+        !me.building &&
+        me.stunLeft <= 0
+      ) {
+        out.jumpPressed = true;
+        this.hopTimer = 1.45 + Math.random() * 1.15;
+      }
     }
   }
 
@@ -291,8 +306,53 @@ export class BotBrain {
 
     const target = this.pickTarget(field, me, fighters);
 
+    // Yeti AI: relentlessly pursue & devour kids without throwing or rolling; snow walls trigger jump/detour
+    if (me.archetype === 'yeti') {
+      if (me.yetiEatingTargetId !== null) {
+        return out;
+      }
+      if (!target) {
+        return out;
+      }
+      const toX = target.x - me.x;
+      const toZ = target.z - me.z;
+      const d = Math.hypot(toX, toZ) || 1;
+      out.aimYaw = Math.atan2(toX, toZ);
+      out.hasAim = true;
+
+      this.vaultCooldown = Math.max(0, this.vaultCooldown - dt);
+      this.detourTime = Math.max(0, this.detourTime - dt);
+      if (this.wantedMove && me.grounded && me.horizontalSpeed < 0.5) {
+        this.stuckTime += dt;
+      } else {
+        this.stuckTime = 0;
+      }
+      this.wantedMove = false;
+      if (this.stuckTime >= 0.35 && this.vaultCooldown <= 0) {
+        this.stuckTime = 0;
+        this.vaultCooldown = 1.1;
+        let rise = 0;
+        for (let distProbe = 0.4; distProbe <= 2.3; distProbe += 0.3) {
+          rise = Math.max(rise, field.sampleHeightBilinear(me.x + (toX / d) * distProbe, me.z + (toZ / d) * distProbe) - me.y);
+        }
+        if (rise > 0.2) {
+          out.jumpPressed = true;
+        } else {
+          const sgn = Math.random() < 0.5 ? 1 : -1;
+          this.detourX = -(toZ / d) * sgn;
+          this.detourZ = (toX / d) * sgn;
+          this.detourTime = 0.65;
+        }
+      }
+      this.moveInArena(me, toX / d, toZ / d, out, 1.0);
+      return out;
+    }
+
     // 1) Boulder rolling decision & steering
     this.rollCooldown = Math.max(0, this.rollCooldown - dt);
+    if (me.grounded && (me.archetype === 'snowman' || me.archetype === 'frosty')) {
+      this.hopTimer = Math.max(0, this.hopTimer - dt);
+    }
     if (this.rollPhase === 'none' && this.shouldStartRoll(field, me, fighters, target)) {
       const baseYaw = target ? Math.atan2(target.x - me.x, target.z - me.z) : me.yaw;
       let foundLane = false;
@@ -413,7 +473,8 @@ export class BotBrain {
         if (this.chargeReleaseTimer >= 0.03) {
           out.throwHeld = false;
           this.chargeTarget = null;
-          this.throwTimer = 0.45 + Math.random() * 0.4;
+          const speedUp = me.archetype === 'elf_green' || me.archetype === 'elf_red' ? 0.72 : 1.0;
+          this.throwTimer = (0.45 + Math.random() * 0.4) * speedUp;
         } else {
           out.throwHeld = true;
         }
@@ -421,7 +482,8 @@ export class BotBrain {
         if (me.getThrowCharge() >= this.chargeTarget || this.chargeReleaseTimer > 1.3) {
           out.throwHeld = false;
           this.chargeTarget = null;
-          this.throwTimer = 0.45 + Math.random() * 0.4;
+          const speedUp = me.archetype === 'elf_green' || me.archetype === 'elf_red' ? 0.72 : 1.0;
+          this.throwTimer = (0.45 + Math.random() * 0.4) * speedUp;
         } else {
           out.throwHeld = true;
         }
@@ -581,7 +643,9 @@ export class BotBrain {
         this.strafeSide = Math.random() < 0.5 ? 1 : -1;
         this.strafeTimer = 0.7 + Math.random() * 1.1;
       }
-      const radial = dist > this.preferredMaxDist ? 0.8 : dist < this.preferredMinDist ? -0.8 : 0;
+      const minPref = me.archetype === 'elf_green' || me.archetype === 'elf_red' ? 3.5 : this.preferredMinDist;
+      const maxPref = this.preferredMaxDist;
+      const radial = dist > maxPref ? 0.8 : dist < minPref ? -0.8 : 0;
       this.moveInArena(me, rightX * this.strafeSide + nx * radial, rightZ * this.strafeSide + nz * radial, out, 0.85);
     }
 

@@ -180,7 +180,10 @@ interface FestiveBulbWorldSample {
  * a vibrant color from CHRISTMAS_BULB_PALETTE into a `color` BufferAttribute,
  * and returns local-space bulb centroids + colors for crisp point-light sprites.
  */
-function applyMultiColorFestiveBulbs(mesh: THREE.Mesh): FestiveBulbLocalSample[] {
+function applyMultiColorFestiveBulbs(
+  mesh: THREE.Mesh,
+  palette: readonly number[] = CHRISTMAS_BULB_PALETTE
+): FestiveBulbLocalSample[] {
   const geom = mesh.geometry;
   const pos = geom.getAttribute('position');
   if (!pos || pos.count === 0) return [];
@@ -265,7 +268,7 @@ function applyMultiColorFestiveBulbs(mesh: THREE.Mesh): FestiveBulbLocalSample[]
   }
   comps.sort((a, b) => a.cx + a.cz + a.cy * 0.35 - (b.cx + b.cz + b.cy * 0.35));
 
-  const paletteColors = CHRISTMAS_BULB_PALETTE.map((hex) => new THREE.Color(hex));
+  const paletteColors = palette.map((hex) => new THREE.Color(hex));
   const rootToColor = new Map<number, THREE.Color>();
   for (let i = 0; i < comps.length; i++) {
     rootToColor.set(comps[i].root, paletteColors[i % paletteColors.length]);
@@ -791,32 +794,43 @@ export async function buildTownScene(
     { file: 'row_east_uv.glb', x: TOWN.FRONT, z: 0, rotY: Math.PI * 0.5, castShadow: true, uvKey: 'east', alongAxis: 'z', outX: 1, outZ: 0, frontAnchorX: TOWN.FRONT, frontAnchorZ: 0, fp: [TOWN.FRONT, 31.5, -13.1, 13.9] },
     { file: 'row_north_uv.glb', x: 0, z: TOWN.FRONT, rotY: 0, castShadow: true, uvKey: 'north', alongAxis: 'x', outX: 0, outZ: 1, frontAnchorX: 0, frontAnchorZ: TOWN.FRONT, fp: [-13.1, 13.1, TOWN.FRONT, 31.0] },
     {
-      file: 'row_ncorner_v.glb',
-      x: TOWN.NORTH_CORNER_X,
+      file: 'strip_main_street.glb',
+      x: TOWN.FRONT + 16.3,
       z: TOWN.FRONT,
       rotY: 0,
       castShadow: false,
       alongAxis: 'x',
       outX: 0,
       outZ: 1,
-      frontAnchorX: TOWN.NORTH_CORNER_X,
+      frontAnchorX: TOWN.FRONT + 16.3,
       frontAnchorZ: TOWN.FRONT,
-      fp: [TOWN.NORTH_CORNER_X - 19.7, TOWN.NORTH_CORNER_X + 20.5, TOWN.FRONT, 31.0],
+      fp: [TOWN.FRONT, TOWN.FRONT + 33.2, TOWN.FRONT, TOWN.FRONT + 9.6],
     },
     {
-      file: 'row_nwcorner_v.glb',
-      x: -TOWN.NORTH_CORNER_X,
+      file: 'strip_main_street.glb',
+      x: -(TOWN.FRONT + 16.3),
       z: TOWN.FRONT,
       rotY: 0,
       castShadow: false,
       alongAxis: 'x',
       outX: 0,
       outZ: 1,
-      frontAnchorX: -TOWN.NORTH_CORNER_X,
+      frontAnchorX: -(TOWN.FRONT + 16.3),
       frontAnchorZ: TOWN.FRONT,
-      fp: [-TOWN.NORTH_CORNER_X - 20.5, -TOWN.NORTH_CORNER_X + 20.5, TOWN.FRONT, 31.0],
+      fp: [-(TOWN.FRONT + 33.2), -TOWN.FRONT, TOWN.FRONT, TOWN.FRONT + 9.6],
     },
   ];
+
+  const lampFile = useMobileLods ? 'lamppost_festive_lod.glb' : 'lamppost_festive.glb';
+  const lampAssetsPromise = Promise.all([
+    loader.loadAsync(`./assets/props/${lampFile}`),
+    loadGltfTex(texLoader, './assets/props/tex/lamppost_basecolor.webp', true),
+    loadGltfTex(texLoader, './assets/props/tex/lamppost_orm.webp', false),
+    loadGltfTex(texLoader, './assets/props/tex/lamppost_emissive.webp', true),
+    fetch('./assets/props/lamppost_bulbs.json')
+      .then((r) => (r.ok ? (r.json() as Promise<Array<[number, number, number]>>) : []))
+      .catch(() => [] as Array<[number, number, number]>),
+  ]);
 
   const footprints: Array<[number, number, number, number]> = [];
   const rowResults = await Promise.all(
@@ -1034,20 +1048,86 @@ export async function buildTownScene(
     slog(nx, nz, -7.0, bo - 0.04, 0.62, 1.6, 0.26, C.snow);
   }
 
-  // 4 Corner lamps with wreaths + bows + snow caps
-  const lampC = TOWN.F0 + 1.85;
-  for (const sx of [-1, 1]) {
-    for (const sz of [-1, 1]) {
-      const lx = sx * lampC;
-      const lz = sz * lampC;
-      batcher.box(lx, 0.1, lz, 0.16, 3.4, 0.16, C.lampPole);
-      batcher.box(lx, 3.5, lz, 0.44, 0.55, 0.44, C.lampGlow, { glow: true });
-      batcher.box(lx, 4.05, lz, 0.6, 0.12, 0.6, C.lampPole);
-      batcher.sphere(lx, 4.2, lz, 0.66, C.snow, 0.26);
-      const yaw = Math.atan2(sz, sx);
-      batcher.box(lx + sx * 0.12, 2.35, lz + sz * 0.12, 0.52, 0.52, 0.14, C.wreath, { ry: -yaw });
-      batcher.box(lx + sx * 0.19, 2.55, lz + sz * 0.19, 0.24, 0.18, 0.24, C.bow);
+  // 4 Corner festive Georgetown lamps (Pixal3D asset, instanced in 1 draw call)
+  const [lampGltf, lampAlbedoTex, lampOrmTex, lampEmissiveTex, lampBulbCoords] = await lampAssetsPromise;
+  lampGltf.scene.updateMatrixWorld(true);
+  const unpackFloatAttr = (
+    attr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute,
+    itemSize: 2 | 3
+  ): THREE.BufferAttribute => {
+    const out = new Float32Array(attr.count * itemSize);
+    for (let i = 0; i < attr.count; i++) {
+      out[i * itemSize] = attr.getX(i);
+      out[i * itemSize + 1] = attr.getY(i);
+      if (itemSize === 3) out[i * 3 + 2] = attr.getZ(i);
     }
+    return new THREE.BufferAttribute(out, itemSize);
+  };
+  let lampGeo: THREE.BufferGeometry | null = null;
+  lampGltf.scene.traverse((obj) => {
+    if (!lampGeo && (obj as THREE.Mesh).isMesh) {
+      const m = obj as THREE.Mesh;
+      const g = new THREE.BufferGeometry();
+      if (m.geometry.index) g.setIndex(m.geometry.index.clone());
+      const posAttr = m.geometry.getAttribute('position');
+      if (posAttr) g.setAttribute('position', unpackFloatAttr(posAttr, 3));
+      const uvAttr = m.geometry.getAttribute('uv');
+      if (uvAttr) g.setAttribute('uv', unpackFloatAttr(uvAttr, 2));
+      const normAttr = m.geometry.getAttribute('normal');
+      if (normAttr) g.setAttribute('normal', unpackFloatAttr(normAttr, 3));
+      g.applyMatrix4(m.matrixWorld);
+      if (!g.getAttribute('normal')) g.computeVertexNormals();
+      g.computeBoundingBox();
+      g.computeBoundingSphere();
+      lampGeo = g;
+    }
+  });
+  if (lampGeo) {
+    const lampMat = new THREE.MeshStandardMaterial({
+      name: 'mat_festive_bulbs_lamppost',
+      map: lampAlbedoTex,
+      roughnessMap: lampOrmTex,
+      metalnessMap: lampOrmTex,
+      roughness: 1.0,
+      metalness: 1.0,
+      emissive: new THREE.Color(0xffffff),
+      emissiveMap: lampEmissiveTex,
+      emissiveIntensity: 0.55 + bank.windowGlowUniform.value * 1.4,
+      envMapIntensity: 0.55,
+    });
+    bank.uvBuildingMaterials.push(lampMat);
+
+    const lampInst = new THREE.InstancedMesh(lampGeo, lampMat, 4);
+    lampInst.name = 'FestiveLampposts_Instanced';
+    lampInst.castShadow = !useMobileLods;
+    lampInst.receiveShadow = true;
+    lampInst.frustumCulled = false;
+
+    const lampC = TOWN.F0 + 1.85;
+    const lampPaletteColors = SILHOUETTE_LIGHT_PATTERN.map((hex) => new THREE.Color(hex));
+    const lampDummy = new THREE.Object3D();
+    const tmpLampVec = new THREE.Vector3();
+    let instIdx = 0;
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        lampDummy.position.set(sx * lampC, TOWN.SIDEWALK_TOP, sz * lampC);
+        lampDummy.rotation.set(0, sx * 0.28, 0);
+        lampDummy.scale.set(1, 1, 1);
+        lampDummy.updateMatrix();
+        lampInst.setMatrixAt(instIdx++, lampDummy.matrix);
+
+        for (let b = 0; b < lampBulbCoords.length; b++) {
+          const pt = lampBulbCoords[b];
+          tmpLampVec.set(pt[0], pt[1], pt[2]).applyMatrix4(lampDummy.matrix);
+          wreathBulbPoints.push({
+            pos: [tmpLampVec.x, tmpLampVec.y, tmpLampVec.z],
+            color: lampPaletteColors[b % lampPaletteColors.length],
+          });
+        }
+      }
+    }
+    lampInst.instanceMatrix.needsUpdate = true;
+    group.add(lampInst);
   }
 
   // 4 Snowmen on outer sidewalks

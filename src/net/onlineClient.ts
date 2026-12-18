@@ -1,4 +1,4 @@
-import { createIdleInput, FighterInput, FighterSim, SimEvent } from '../sim/fighter';
+import { createIdleInput, decodeArchetype, FighterInput, FighterSim, SimEvent } from '../sim/fighter';
 import {
   cleanPlayerName,
   ClientMsg,
@@ -699,6 +699,14 @@ export class OnlineClient {
 }
 
 function applyNetFighterFields(f: FighterSim, nf: NetFighterSnap, preservePredictedLocomotion = false): void {
+  const wantArch = decodeArchetype(nf.ar);
+  const wantVar = nf.tv ?? 0;
+  if (f.archetype !== wantArch || f.textureVariant !== wantVar) {
+    f.setArchetype(wantArch, wantVar);
+  }
+  if (nf.hm !== undefined) {
+    f.hitsToKnockout = nf.hm;
+  }
   f.team = nf.t;
   f.isHuman = nf.h === 1;
   if (!preservePredictedLocomotion) {
@@ -730,6 +738,11 @@ function applyNetFighterFields(f: FighterSim, nf: NetFighterSnap, preservePredic
   f.throwCount = nf.tc;
   f.packStartCounter = nf.pc;
   f.lastThrowWasWoundUp = nf.lw === 1;
+  f.yetiEatingTargetId = nf.ye === 1 ? 'yeti' : null;
+  f.yetiEatTimer = nf.yet ?? 0;
+  f.eatenByYetiId = nf.eb === 1 ? 'yeti' : null;
+  f.eatenOut = nf.eo === 1;
+  f.eatenShrink = nf.es ?? 0;
   void createIdleInput;
   void (0 as unknown as NetBallSnap);
   void (0 as unknown as NetBoulderSnap);
